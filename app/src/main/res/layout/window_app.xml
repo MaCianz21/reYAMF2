@@ -186,4 +186,25 @@
         app:layout_constraintBottom_toBottomOf="@+id/cvParent"
         app:layout_constraintEnd_toEndOf="@+id/cvParent" />
 
+    <!-- Top corners only: the top edge itself is the move handle and the bubble's notch. -->
+    <ImageButton
+        android:id="@+id/ibResizeTopLeft"
+        android:layout_width="26dp"
+        android:layout_height="26dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="@string/resize_desc"
+        android:elevation="11dp"
+        app:layout_constraintStart_toStartOf="@+id/cvParent"
+        app:layout_constraintTop_toTopOf="@+id/cvParent" />
+
+    <ImageButton
+        android:id="@+id/ibResizeTopRight"
+        android:layout_width="26dp"
+        android:layout_height="26dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="@string/resize_desc"
+        android:elevation="11dp"
+        app:layout_constraintEnd_toEndOf="@+id/cvParent"
+        app:layout_constraintTop_toTopOf="@+id/cvParent" />
+
 </androidx.constraintlayout.widget.ConstraintLayout>

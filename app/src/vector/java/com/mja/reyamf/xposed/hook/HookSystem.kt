@@ -322,8 +322,10 @@ object HookSystem {
                         // The listener would take the withdrawn request to the input method
                         // service, but it carries the app's show as well: only a withdrawal is
                         // dropped while a window keeps the keyboard.
-                        if (ImeVisibilityBridge.keepAnswersHide() &&
-                            ImeVisibilityBridge.imeChangeWantsHide(param.args.getOrNull(0))
+                        // The direction is checked first: keepAnswersHide probes the window
+                        // manager and can drop the keep, which a show must not do.
+                        if (ImeVisibilityBridge.imeChangeWantsHide(param.args.getOrNull(0)) &&
+                            ImeVisibilityBridge.keepAnswersHide()
                         ) {
                             param.result = Unit
                         }

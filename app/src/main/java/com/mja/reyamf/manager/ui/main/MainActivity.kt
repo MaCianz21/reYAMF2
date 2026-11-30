@@ -193,6 +193,8 @@ class MainActivity : AppCompatActivity() {
                     innerClSidebar.visibility = View.VISIBLE
                 } else {
                     innerClSidebar.visibility = View.GONE
+                    // Turning it off only hid the settings: the running sidebar stayed on screen.
+                    launchSidebar(Action.STOP.name)
                 }
 
                 config.enableSidebar = isChecked
@@ -219,8 +221,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Starts or stops the sidebar. The action used to be ignored, so "stop" started it again. */
     private fun launchSidebar(action: String) {
-        startServiceSafely(Intent(this, SidebarService::class.java))
+        when (action) {
+            Action.STOP.name -> {
+                stopService(Intent(this, SidebarService::class.java))
+                stopService(Intent(this, SidebarMenuService::class.java))
+            }
+            else -> {
+                if (!config.enableSidebar) return
+                startServiceSafely(Intent(this, SidebarService::class.java))
+            }
+        }
     }
 
     /** A background service start can be refused; the manager UI must not crash over it. */

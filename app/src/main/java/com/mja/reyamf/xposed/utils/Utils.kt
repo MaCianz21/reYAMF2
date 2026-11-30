@@ -32,9 +32,6 @@ import android.view.animation.Animation
 import android.view.animation.ScaleAnimation
 import android.widget.ImageView
 import android.widget.LinearLayout
-import com.bumptech.glide.Glide
-import com.bumptech.glide.load.resource.bitmap.CenterCrop
-import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 import com.mja.reyamf.common.reflect.argTypes
 import com.mja.reyamf.common.reflect.args
 import com.mja.reyamf.common.reflect.invokeMethod
@@ -172,6 +169,34 @@ fun vibratePhone(context: Context) {
     vibrator.vibrate(VibrationEffect.createOneShot(5, VibrationEffect.DEFAULT_AMPLITUDE))
 }
 
+/** Slider value that means "use the system animation length". */
+private const val ANIMATION_SPEED_DEFAULT = 5100f
+
+/** Length of a chrome animation when the speed slider is left alone. */
+private const val ANIMATION_DEFAULT_MS = 300L
+
+/**
+ * Duration of one chrome animation.
+ *
+ * The helpers below run in both processes. Inside system_server `YAMFManagerProxy` has no service
+ * and answers with an empty config, so the module's own copy of the config is the one that holds
+ * the user's setting there; the manager app still reads the live config over the proxy, because
+ * its own copy of [YAMFManager.config] is only ever a default.
+ */
+private fun animationDurationMs(context: Context): Long {
+    val speed = YAMFManager.config.animationSpeed
+        .takeIf { it < ANIMATION_SPEED_DEFAULT }
+        ?: runCatching { gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java) }
+            .getOrNull()?.animationSpeed
+            ?.takeIf { it < ANIMATION_SPEED_DEFAULT }
+        ?: ANIMATION_SPEED_DEFAULT
+    if (speed < ANIMATION_SPEED_DEFAULT) return speed.toLong()
+    val scale = runCatching {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
+    }.getOrDefault(1f) // the setting is absent on some devices
+    return (ANIMATION_DEFAULT_MS * scale).toLong()
+}
+
 fun animateResize(
     view: View,
     startWidth: Int,
@@ -179,18 +204,9 @@ fun animateResize(
     startHeight: Int,
     endHeight: Int,
     context: Context,
-    baseDuration: Long = 300L,
     onEnd: (() -> Unit)? = null
 ) {
-    val scale = try {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
-    } catch (e: Settings.SettingNotFoundException) {
-        1.0f // fallback to normal scale if not found
-    }
-
-    val config = runCatching { gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java) }
-        .getOrNull() ?: YAMFConfig()
-    val adjustedDuration = (if (config.animationSpeed < 5100) config.animationSpeed else 300).toLong()
+    val adjustedDuration = animationDurationMs(context)
 
     val widthAnimator = ValueAnimator.ofInt(startWidth, endWidth).apply {
         addUpdateListener { animator ->
@@ -234,18 +250,9 @@ fun animateScaleThenResize(
     endWidth: Int,
     endHeight: Int,
     context: Context,
-    baseDuration: Long = 300L,
     onEnd: (() -> Unit)? = null
 ) {
-    val scale = try {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
-    } catch (e: Settings.SettingNotFoundException) {
-        1.0f
-    }
-
-    val config = runCatching { gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java) }
-        .getOrNull() ?: YAMFConfig()
-    val adjustedDuration = (if (config.animationSpeed < 5100) config.animationSpeed else 300 * scale).toLong()
+    val adjustedDuration = animationDurationMs(context)
 
     val scaleAnimation = ScaleAnimation(
         startX, endX,
@@ -278,7 +285,7 @@ fun animateScaleThenResize(
 fun animateAlpha(view: View, startAlpha: Float, endAlpha: Float, onEnd: (() -> Unit)? = null) {
     if (endAlpha == 1F) view.visibility = View.VISIBLE
     val animation1 = AlphaAnimation(startAlpha, endAlpha)
-    animation1.duration = 300
+    animation1.duration = animationDurationMs(view.context)
 
     animation1.setAnimationListener(object : Animation.AnimationListener {
         override fun onAnimationStart(animation: Animation?) {}

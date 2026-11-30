@@ -3,7 +3,6 @@ package com.mja.reyamf.xposed.ui.window
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.ActivityTaskManager
-import android.app.ITaskStackListenerProxy
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Context.DISPLAY_SERVICE
@@ -61,8 +60,6 @@ import com.mja.reyamf.common.getAttr
 import com.mja.reyamf.common.model.StartCmd
 import com.mja.reyamf.common.onException
 import com.mja.reyamf.common.runMain
-import com.mja.reyamf.databinding.LeftBackGestureOverlayBinding
-import com.mja.reyamf.databinding.RightBackGestureOverlayBinding
 import com.mja.reyamf.databinding.WindowActionsBubbleBinding
 import com.mja.reyamf.databinding.WindowAppBinding
 import kotlinx.coroutines.withContext
@@ -100,29 +97,12 @@ class AppWindow(
         const val TAG = "reYAMF_AppWindow"
         const val ACTION_RESET_ALL_WINDOW = "com.mja.reyamf.ui.window.action.ACTION_RESET_ALL_WINDOW"
         private const val NOT_LAID_OUT = Int.MIN_VALUE
+        /** Fade-in of the resize preview, so it appears with the drag instead of blinking. */
+        private const val PREVIEW_FADE_MS = 90L
     }
 
     lateinit var binding: WindowAppBinding
-    lateinit var bindingLeftBackGesture: LeftBackGestureOverlayBinding
-    lateinit var bindingRightBackGesture: RightBackGestureOverlayBinding
     private lateinit var virtualDisplay: VirtualDisplay
-    private val taskStackListener =
-        ITaskStackListenerProxy.newInstance(context.classLoader) { args, method ->
-            // The callback can arrive on a binder thread and the argument list differs between
-            // Android releases, so both are checked and the work is re-dispatched to main.
-            val taskInfo = args.firstOrNull() as? ActivityManager.RunningTaskInfo
-            when (method.name) {
-                "onTaskMovedToFront" -> if (taskInfo != null) {
-                    runMain { onTaskMovedToFront(taskInfo) }
-                }
-
-                "onTaskDescriptionChanged" -> if (taskInfo != null) {
-                    runMain { onTaskDescriptionChanged(taskInfo) }
-                }
-
-                "onTaskRemovalStarted" -> runMain { onDestroy() }
-            }
-        }
     private val rotationWatcher = RotationWatcher()
     private val surfaceOnTouchListener = SurfaceOnTouchListener()
     private val surfaceOnGenericMotionListener = SurfaceOnGenericMotionListener()
@@ -132,6 +112,8 @@ class AppWindow(
     var isCollapsed = false
     private var halfWidth = 0
     private var halfHeight = 0
+    /** Whether the surface currently holds the landscape shape the display rotated to. */
+    private var surfaceRotated = false
     lateinit var surfaceView: View
     // Computed in doInit(); `reduceDPI` is applied exactly once, by densityFor().
     private var newDpi = WindowMetrics.FALLBACK_DENSITY
@@ -146,8 +128,6 @@ class AppWindow(
     private var topInsetPx = -1
     /** Top edge's screen position at offset zero; [NOT_LAID_OUT] until the first layout. */
     private var topAtZeroOffset = NOT_LAID_OUT
-    private var paramsBg = WindowManager.LayoutParams()
-    private var hideBackGesturesRunnable: Runnable? = null
     private var lastClickTime = 0L
     private val DOUBLE_CLICK_TIME_DELTA: Long = 300
     private var isSuperShown = false
@@ -220,8 +200,6 @@ class AppWindow(
             bubbleHeight = bubble.root.measuredHeight
             bubbleParams.width = bubbleWidth
             bubbleParams.height = bubbleHeight
-            bindingLeftBackGesture = LeftBackGestureOverlayBinding.inflate(LayoutInflater.from(context))
-            bindingRightBackGesture = RightBackGestureOverlayBinding.inflate(LayoutInflater.from(context))
         }.onException { e ->
             Log.e(TAG, "Failed to create new window, did you reboot?", e)
             TipUtil.showToast("Failed to create new window, did you reboot?")
@@ -235,8 +213,6 @@ class AppWindow(
     }
 
     private fun releaseResources() {
-        hideBackGesturesRunnable?.let { binding.root.removeCallbacks(it) }
-        hideBackGesturesRunnable = null
         if (::virtualDisplay.isInitialized) {
             runCatching { virtualDisplay.release() }
                 .onFailure { Log.d(TAG, "virtual display already released", it) }
@@ -248,14 +224,6 @@ class AppWindow(
         if (::bubble.isInitialized) {
             runCatching { Instances.windowManager.removeView(bubble.root) }
                 .onFailure { Log.d(TAG, "action bubble already detached", it) }
-        }
-        if (::bindingLeftBackGesture.isInitialized) {
-            runCatching { Instances.windowManager.removeView(bindingLeftBackGesture.root) }
-                .onFailure { Log.d(TAG, "back gesture overlay already detached", it) }
-        }
-        if (::bindingRightBackGesture.isInitialized) {
-            runCatching { Instances.windowManager.removeView(bindingRightBackGesture.root) }
-                .onFailure { Log.d(TAG, "back gesture overlay already detached", it) }
         }
     }
 
@@ -321,33 +289,6 @@ class AppWindow(
 //            privateFlags = privateFlags or WindowLayoutParamsHidden.PRIVATE_FLAG_IS_ROUNDED_CORNERS_OVERLAY
         }
 
-        paramsBg = WindowManager.LayoutParams(
-            20.dpToPx().toInt(),
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
-        )
-        paramsBg.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-
-        bindingLeftBackGesture.root.let {
-            paramsBg.gravity = Gravity.START or Gravity.TOP
-            Instances.windowManager.addView(bindingLeftBackGesture.root, paramsBg)
-        }
-
-        bindingRightBackGesture.root.let {
-            val paramsBgR = WindowManager.LayoutParams(
-                20.dpToPx().toInt(),
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                PixelFormat.TRANSLUCENT
-            )
-            paramsBgR.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            paramsBgR.gravity = Gravity.END or Gravity.TOP
-            Instances.windowManager.addView(bindingRightBackGesture.root, paramsBgR)
-        }
-
         binding.root.let { layout ->
             Instances.windowManager.addView(layout, params)
         }
@@ -401,15 +342,14 @@ class AppWindow(
         edgeResize(binding.ibResizeBottom, 0, 1)
         edgeResize(binding.ibResizeBottomLeft, -1, 1)
         edgeResize(binding.ibResizeBottomRight, 1, 1)
+        edgeResize(binding.ibResizeTopLeft, -1, -1)
+        edgeResize(binding.ibResizeTopRight, 1, -1)
 
         surfaceView.setOnTouchListener(surfaceOnTouchListener)
         surfaceView.setOnGenericMotionListener(surfaceOnGenericMotionListener)
 
         bubble.ibClose.setOnClickListener {
             isResize = false
-            hideBackGesturesRunnable?.let { binding.root.removeCallbacks(it) }
-            hideBackGesturesRunnable = null
-
             binding.cvappIcon.visibility = View.INVISIBLE
 
             CoroutineScope(Dispatchers.IO).launch {
@@ -463,7 +403,6 @@ class AppWindow(
         // silently ignore the policy. A second attempt once the window is laid out costs nothing
         // when the first one took effect (the policy is compared before being applied).
         binding.root.post { applyImePolicy() }
-        Instances.activityTaskManager.registerTaskStackListener(taskStackListener)
         (surfaceView as? TextureView)?.surfaceTextureListener = this
         (surfaceView as? SurfaceView)?.holder?.addCallback(this)
         fun watchRotation(attempt: Int) {
@@ -522,7 +461,7 @@ class AppWindow(
                 CoroutineScope(Dispatchers.Main).launch {
                     delay(200)
 
-                    binding.cvParent.strokeWidth = 2.dpToPx().toInt()
+                    binding.cvParent.strokeWidth = config.windowBorderWidth.dpToPx().toInt()
                 }
 
                 isResize = true
@@ -537,21 +476,18 @@ class AppWindow(
     @Volatile
     private var isDestroyed = false
 
-    private fun onDestroy() {
-        // Close button, task removal and the task stack listener can all fire for the
-        // same window, so tearing down twice has to be harmless.
+    /**
+     * Releases the window. The close shortcut and the shared task-stack listener both end here,
+     * and either can fire first, so a second teardown has to be harmless.
+     */
+    fun onDestroy() {
         if (isDestroyed) return
         isDestroyed = true
-
-        hideBackGesturesRunnable?.let { binding.root.removeCallbacks(it) }
-        hideBackGesturesRunnable = null
 
         runCatching { context.unregisterReceiver(broadcastReceiver) }
             .onFailure { Log.d(TAG, "receiver already unregistered", it) }
         runCatching { Instances.iWindowManager.removeRotationWatcher(rotationWatcher) }
             .onFailure { Log.d(TAG, "rotation watcher already removed", it) }
-        runCatching { Instances.activityTaskManager.unregisterTaskStackListener(taskStackListener) }
-            .onFailure { Log.d(TAG, "task stack listener already removed", it) }
         YAMFManager.removeWindow(displayId)
         if (::virtualDisplay.isInitialized) {
             runCatching { virtualDisplay.release() }
@@ -568,11 +504,8 @@ class AppWindow(
     private fun moveToTop() {
         if (isDestroyed) return
         runCatching {
-            Instances.windowManager.removeView(bindingLeftBackGesture.root)
-            Instances.windowManager.removeView(bindingRightBackGesture.root)
-            Instances.windowManager.addView(bindingLeftBackGesture.root, bindingLeftBackGesture.root.layoutParams)
-            Instances.windowManager.addView(bindingRightBackGesture.root, bindingRightBackGesture.root.layoutParams)
-
+            // Only the chrome can end up under another floating window's chrome, so only it is
+            // re-added: raising used to churn three hierarchies, six window transactions, for one.
             Instances.windowManager.removeView(binding.root)
             Instances.windowManager.addView(binding.root, binding.root.layoutParams)
         }.onFailure { Log.d(TAG, "cannot raise the window", it) }
@@ -923,20 +856,25 @@ class AppWindow(
 
     fun rotate(rotation: Int) {
         topInsetPx = -1
-        if (rotation == 1 || rotation == 3) {
-            val t = halfHeight
-            halfHeight = halfWidth
-            halfWidth = t
-            val surfaceWidth = surfaceView.width
-            val surfaceHeight = surfaceView.height
-            binding.vSizePreviewer.updateLayoutParams {
-                width = surfaceHeight
-                height = surfaceWidth
-            }
-            surfaceView.updateLayoutParams {
-                width = surfaceHeight
-                height = surfaceWidth
-            }
+        // Track which shape the surface is in instead of swapping on every landscape callback:
+        // toggling meant rotating back to portrait left the surface landscape, and a display whose
+        // app is landscape (a game) then renders into a surface of the wrong shape, which crops it.
+        val landscape = rotation == 1 || rotation == 3
+        if (landscape == surfaceRotated) return
+        val surfaceWidth = surfaceView.width
+        val surfaceHeight = surfaceView.height
+        if (surfaceWidth <= 0 || surfaceHeight <= 0) return
+        surfaceRotated = landscape
+        val t = halfHeight
+        halfHeight = halfWidth
+        halfWidth = t
+        binding.vSizePreviewer.updateLayoutParams {
+            width = surfaceHeight
+            height = surfaceWidth
+        }
+        surfaceView.updateLayoutParams {
+            width = surfaceHeight
+            height = surfaceWidth
         }
     }
 
@@ -1015,8 +953,6 @@ class AppWindow(
                 ){
                     setBackgroundWrapContent()
                     setParrentWrapContent()
-                    bindingLeftBackGesture.root.visibility = View.VISIBLE
-                    bindingRightBackGesture.root.visibility = View.VISIBLE
                 }
             }
 
@@ -1047,8 +983,6 @@ class AppWindow(
                     context
                 ){
                     isResize = true
-                    bindingLeftBackGesture.root.visibility = View.GONE
-                    bindingRightBackGesture.root.visibility = View.GONE
                 }
             }
 
@@ -1126,6 +1060,8 @@ class AppWindow(
         binding.ibResizeBottom.visibility = visibility
         binding.ibResizeBottomLeft.visibility = visibility
         binding.ibResizeBottomRight.visibility = visibility
+        binding.ibResizeTopLeft.visibility = visibility
+        binding.ibResizeTopRight.visibility = visibility
     }
 
     private fun setBackgroundWrapContent() {
@@ -1147,13 +1083,9 @@ class AppWindow(
         if (isCollapsed) {
             binding.rootClickMask.visibility = View.GONE
             expandWindow()
-            bindingLeftBackGesture.root.visibility = View.VISIBLE
-            bindingRightBackGesture.root.visibility = View.VISIBLE
         } else {
             binding.rootClickMask.visibility = View.VISIBLE
             collapseWindow()
-            bindingLeftBackGesture.root.visibility = View.GONE
-            bindingRightBackGesture.root.visibility = View.GONE
         }
         syncNotch()
     }
@@ -1267,24 +1199,6 @@ class AppWindow(
     }
 
     /**
-     * Flashes the edge back gestures on touch and hides them again with a single delayed callback,
-     * which replaces the old visibility poll.
-     */
-    private fun showBackGesturesBriefly() {
-        if (isMini || isCollapsed) return
-        bindingLeftBackGesture.root.visibility = View.VISIBLE
-        bindingRightBackGesture.root.visibility = View.VISIBLE
-        hideBackGesturesRunnable?.let { binding.root.removeCallbacks(it) }
-        val hide = Runnable {
-            bindingLeftBackGesture.root.visibility = View.GONE
-            bindingRightBackGesture.root.visibility = View.GONE
-            hideBackGesturesRunnable = null
-        }
-        hideBackGesturesRunnable = hide
-        binding.root.postDelayed(hide, 500)
-    }
-
-    /**
      * Resizes the window from one edge: [horizontal] is -1 for the left edge and +1 for the right,
      * [vertical] is +1 for the bottom edge, and 0 means that axis is not draggable. The window is
      * centred on its own size, so it slides by half the change to keep the opposite edge in place.
@@ -1297,6 +1211,10 @@ class AppWindow(
             var beginHeight = 0
             var beginWindowX = 0
             var beginWindowY = 0
+            var chromeWidth = 0
+            var chromeHeight = 0
+            var targetWidth = 0
+            var targetHeight = 0
 
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 when (event.action) {
@@ -1304,46 +1222,89 @@ class AppWindow(
                         markActiveWindow()
                         beginX = event.rawX
                         beginY = event.rawY
-                        binding.vSizePreviewer.layoutParams.let {
-                            beginWidth = it.width
-                            beginHeight = it.height
+                        // The surface is the authority on the current size: a cancelled drag
+                        // leaves the preview at a size the window never took.
+                        val surfaceParams = surfaceView.layoutParams
+                        beginWidth = surfaceParams.width.takeIf { it > 0 }
+                            ?: binding.vSizePreviewer.layoutParams.width
+                        beginHeight = surfaceParams.height.takeIf { it > 0 }
+                            ?: binding.vSizePreviewer.layoutParams.height
+                        targetWidth = beginWidth
+                        targetHeight = beginHeight
+                        binding.vSizePreviewer.updateLayoutParams {
+                            width = beginWidth
+                            height = beginHeight
                         }
                         val windowParams = binding.root.layoutParams as WindowManager.LayoutParams
                         beginWindowX = windowParams.x
                         beginWindowY = windowParams.y
+                        // What the chrome adds around the content, so the drag can keep the whole
+                        // window on screen and never resize the app past the visible area.
+                        chromeWidth = (binding.root.width - beginWidth).coerceAtLeast(0)
+                        chromeHeight = (binding.root.height - beginHeight).coerceAtLeast(0)
+                        binding.vSizePreviewer.animate().cancel()
+                        binding.vSizePreviewer.alpha = 0f
                         binding.vSizePreviewer.visibility = View.VISIBLE
-                        binding.cvParent.strokeWidth = 0
+                        binding.vSizePreviewer.animate()
+                            .alpha(1f)
+                            .setDuration(PREVIEW_FADE_MS)
+                            .start()
                     }
 
                     MotionEvent.ACTION_MOVE -> {
                         val minimum = 150.dpToPx().toInt()
-                        val targetWidth = beginWidth + (event.rawX - beginX).toInt() * horizontal
-                        val targetHeight = beginHeight + (event.rawY - beginY).toInt() * vertical
+                        val maxWidth = (screenWidth() - chromeWidth).coerceAtLeast(minimum)
+                        val maxHeight =
+                            (screenHeight() - chromeHeight - topInset()).coerceAtLeast(minimum)
+                        targetWidth = (beginWidth + (event.rawX - beginX).toInt() * horizontal)
+                            .coerceIn(minimum, maxWidth)
+                        targetHeight = (beginHeight + (event.rawY - beginY).toInt() * vertical)
+                            .coerceIn(minimum, maxHeight)
                         binding.vSizePreviewer.updateLayoutParams {
-                            width = targetWidth.coerceAtLeast(minimum)
-                            height = targetHeight.coerceAtLeast(minimum)
+                            width = targetWidth
+                            height = targetHeight
                         }
+                        // The window follows the size while the finger is down, so the edge
+                        // opposite the one being dragged stays put for the whole gesture instead
+                        // of jumping by half the change when the finger lifts.
+                        val windowParams = binding.root.layoutParams as WindowManager.LayoutParams
+                        windowParams.x =
+                            beginWindowX + horizontal * (targetWidth - beginWidth) / 2
+                        windowParams.y =
+                            beginWindowY + vertical * (targetHeight - beginHeight) / 2
+                        updateWindowLayout(windowParams)
                     }
 
-                    MotionEvent.ACTION_UP -> {
-                        binding.vSizePreviewer.post {
-                            val width = binding.vSizePreviewer.width
-                            val height = binding.vSizePreviewer.height
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        val resized = event.action == MotionEvent.ACTION_UP &&
+                                (targetWidth != beginWidth || targetHeight != beginHeight)
+                        if (resized) {
+                            // Applied on the frame the finger lifts: posting it left one frame of
+                            // the old size between the preview and the real resize.
+                            isResize = true
                             surfaceView.updateLayoutParams {
-                                this.width = width
-                                this.height = height
+                                width = targetWidth
+                                height = targetHeight
                             }
+                        } else {
+                            // A cancelled gesture keeps the size it had, so the window goes back
+                            // where the drag found it.
                             val windowParams = binding.root.layoutParams as WindowManager.LayoutParams
-                            windowParams.x = beginWindowX + horizontal * (width - beginWidth) / 2
-                            windowParams.y = beginWindowY + vertical * (height - beginHeight) / 2
-                            runCatching { Instances.windowManager.updateViewLayout(binding.root, windowParams) }
-                                .onFailure { Log.d(TAG, "cannot move the window after a resize", it) }
-                            positionBubble()
+                            windowParams.x = beginWindowX
+                            windowParams.y = beginWindowY
+                            updateWindowLayout(windowParams)
                         }
-
+                        binding.vSizePreviewer.animate().cancel()
                         binding.vSizePreviewer.visibility = View.GONE
+                        binding.vSizePreviewer.alpha = 1f
+                        binding.cvParent.strokeWidth = config.windowBorderWidth.dpToPx().toInt()
+                        if (resized) {
+                            // The window's new size is only known once it is laid out, so the
+                            // clamp that keeps it inside the screen runs after that layout.
+                            binding.root.post { ensureWindowVisible() }
+                        }
+                        positionBubble()
                         moveToTopIfNeed(event)
-                        binding.cvParent.strokeWidth = 2.dpToPx().toInt()
                     }
                 }
                 return true
@@ -1468,7 +1429,6 @@ class AppWindow(
                 return true
             }
             markActiveWindow()
-            showBackGesturesBriefly()
             forwardMotionEvent(event)
             moveToTopIfNeed(event)
             if (event.actionMasked == MotionEvent.ACTION_UP) {
@@ -1483,7 +1443,6 @@ class AppWindow(
 
     inner class SurfaceOnGenericMotionListener : View.OnGenericMotionListener {
         override fun onGenericMotion(v: View, event: MotionEvent): Boolean {
-            showBackGesturesBriefly()
             forwardMotionEvent(event)
             return true
         }

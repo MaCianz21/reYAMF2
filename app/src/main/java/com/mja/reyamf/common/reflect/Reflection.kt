@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Plain `java.lang.reflect` helpers for the shared module code.
@@ -74,7 +75,34 @@ private fun Class<*>.acceptsArgument(argument: Any?): Boolean {
     }
 }
 
+/**
+ * A resolved method, keyed by the receiver and the argument types the overload was picked for.
+ *
+ * [invokeMethod] is called per input event and per layout pass, and every miss walked the class
+ * hierarchy and copied `declaredMethods` for it. Resolution only depends on those types, so the
+ * answer is stable and is cached.
+ */
+private data class MethodKey(
+    val owner: Class<*>,
+    val name: String,
+    val argumentTypes: List<Class<*>?>
+)
+
+private const val METHOD_CACHE_LIMIT = 256
+
+private val methodCache = ConcurrentHashMap<MethodKey, Method>()
+
+private fun cacheMethod(key: MethodKey, method: Method): Method {
+    // Every entry names a framework member, so the cache is small; the limit only guards against
+    // a caller that invents a new receiver class per call.
+    if (methodCache.size >= METHOD_CACHE_LIMIT) methodCache.clear()
+    methodCache[key] = method
+    return method
+}
+
 private fun Any.methodByNameAndArity(name: String, arguments: Array<out Any?>): Method {
+    val key = MethodKey(javaClass, name, arguments.map { it?.javaClass })
+    methodCache[key]?.let { return it }
     val candidates = javaClass.hierarchy()
         .flatMap { clazz -> clazz.declaredMethods.asSequence() }
         .filter { it.name == name && it.parameterCount == arguments.size }
@@ -83,15 +111,19 @@ private fun Any.methodByNameAndArity(name: String, arguments: Array<out Any?>): 
         candidate.parameterTypes.withIndex().all { (index, type) -> type.acceptsArgument(arguments[index]) }
     } ?: candidates.firstOrNull()
     ?: throw NoSuchMethodException("$name/${arguments.size} on ${javaClass.name}")
-    return method.apply { isAccessible = true }
+    return cacheMethod(key, method.apply { isAccessible = true })
 }
 
 private fun Any.methodByNameAndTypes(name: String, types: Array<Class<*>>): Method {
+    val key = MethodKey(javaClass, name, types.toList())
+    methodCache[key]?.let { return it }
     for (clazz in javaClass.hierarchy()) {
         for (method in clazz.declaredMethods) {
             if (method.name != name) continue
             if (method.parameterTypes.size != types.size) continue
-            if (method.parameterTypes.contentEquals(types)) return method.apply { isAccessible = true }
+            if (method.parameterTypes.contentEquals(types)) {
+                return cacheMethod(key, method.apply { isAccessible = true })
+            }
         }
     }
     throw NoSuchMethodException("$name(${types.joinToString { it.name }}) on ${javaClass.name}")

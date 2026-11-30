@@ -322,8 +322,10 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
                             // The listener would take the withdrawn request to the input method
                             // service. It carries both directions: only a withdrawal is dropped
                             // while a window keeps the keyboard, the app's show must go through.
-                            if (ImeVisibilityBridge.keepAnswersHide() &&
-                                ImeVisibilityBridge.imeChangeWantsHide(param.args.getOrNull(0))
+                            // The direction is checked first, because keepAnswersHide probes the
+                            // window manager and can release the keep, which a show must not do.
+                            if (ImeVisibilityBridge.imeChangeWantsHide(param.args.getOrNull(0)) &&
+                                ImeVisibilityBridge.keepAnswersHide()
                             ) {
                                 param.result = Unit
                             }

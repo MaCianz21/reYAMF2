@@ -22,7 +22,9 @@ class BootReceiver : BroadcastReceiver() {
             .onFailure { Log.w(TAG, "cannot read the config at boot", it) }
             .getOrNull() ?: return
 
-        if (!config.launchSideBarAtBoot) return
+        // The service re-checks this too, but a receiver that starts it for a disabled sidebar
+        // only wakes the process at every boot to stop again.
+        if (!config.enableSidebar || !config.launchSideBarAtBoot) return
 
         // A background service start at boot can be refused; that must not abort the receiver.
         runCatching { context.startService(Intent(context, SidebarService::class.java)) }

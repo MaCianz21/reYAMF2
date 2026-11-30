@@ -44,12 +44,17 @@ object Instances {
     lateinit var systemContext: Context
         private set
 
+    /** Resolved once: every window creation asked for it, and each ask is a field scan. */
+    @Volatile
+    private var cachedUiContext: Context? = null
+
     /**
      * Newer system_server builds do not guarantee mUiContext, so fall back to the AMS context.
      */
     val systemUiContext: Context
-        get() = runCatching { activityManagerService.getObjectAs<Context>("mUiContext") }
-            .getOrNull() ?: systemContext
+        get() = cachedUiContext ?: runCatching {
+            activityManagerService.getObjectAs<Context>("mUiContext")
+        }.getOrNull()?.also { cachedUiContext = it } ?: systemContext
 
     fun init(activityManagerService: Any) {
         Instances.activityManagerService = activityManagerService

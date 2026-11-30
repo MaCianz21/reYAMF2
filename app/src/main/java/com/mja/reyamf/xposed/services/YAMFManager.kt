@@ -1,6 +1,9 @@
 package com.mja.reyamf.xposed.services
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.app.ITaskStackListener
+import android.app.ITaskStackListenerProxy
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -20,6 +23,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import com.mja.reyamf.common.reflect.argTypes
 import com.mja.reyamf.common.reflect.args
+import com.mja.reyamf.common.reflect.getObject
 import com.mja.reyamf.common.reflect.invokeMethod
 import com.mja.reyamf.common.reflect.invokeMethodAs
 import com.mja.reyamf.BuildConfig
@@ -81,6 +85,50 @@ object YAMFManager : IYAMFManager.Stub() {
     /** Live windows keyed by the virtual display they host, so a second request can reuse one. */
     private val windowsByDisplay = ConcurrentHashMap<Int, AppWindow>()
 
+    /**
+     * The one task-stack listener every window shares.
+     *
+     * Each window used to register its own, so the system delivered every task change to all of
+     * them: with N windows an event cost N binder callbacks, N posts to the main thread and N
+     * display lookups. It is registered with the first window and removed with the last.
+     */
+    @Volatile
+    private var taskStackListener: ITaskStackListener? = null
+
+    /**
+     * The shared listener, generated on the loader the window's views were inflated with: that is
+     * the loader the generated stub has always been created on, and it has to see the module dex.
+     */
+    @Synchronized
+    private fun taskStackListenerFor(classLoader: ClassLoader): ITaskStackListener =
+        taskStackListener ?: ITaskStackListenerProxy.newInstance(classLoader) { args, method ->
+            // The callback arrives on a binder thread and the argument list differs between
+            // Android releases, so the task is read defensively and the work runs on main.
+            val taskInfo = args.firstOrNull() as? ActivityManager.RunningTaskInfo
+                ?: return@newInstance null
+            when (method.name) {
+                "onTaskMovedToFront" -> runMain {
+                    windowOn(taskInfo)?.onTaskMovedToFront(taskInfo)
+                }
+
+                "onTaskDescriptionChanged" -> runMain {
+                    windowOn(taskInfo)?.onTaskDescriptionChanged(taskInfo)
+                }
+
+                "onTaskRemovalStarted" -> runMain { windowOn(taskInfo)?.onDestroy() }
+            }
+        }.also { taskStackListener = it }
+
+    /**
+     * The floating window hosting [taskInfo], by the display the task runs on.
+     *
+     * Task removal used to close every window, because every window ran its own listener. Only the
+     * window whose display hosted the removed task is closed now; a task of the default display
+     * belongs to no window and closes nothing.
+     */
+    private fun windowOn(taskInfo: ActivityManager.RunningTaskInfo): AppWindow? =
+        (taskInfo.getObject("displayId") as? Int)?.let { windowsByDisplay[it] }
+
     /** Display of the window the user interacted with last, or -1 when there is none. */
     @Volatile
     private var activeDisplayId = -1
@@ -97,7 +145,11 @@ object YAMFManager : IYAMFManager.Stub() {
 
     val configFile = File("/data/system/reYAMF.json")
 
-    private val iOpenCountListenerSet = mutableSetOf<IOpenCountListener>()
+    /**
+     * Listeners registered by the manager app. Binder threads add and remove them while the main
+     * thread reports a new count, so a plain set could throw or drop an entry mid-iteration.
+     */
+    private val iOpenCountListenerSet: MutableSet<IOpenCountListener> = ConcurrentHashMap.newKeySet()
     lateinit var activityManagerService: Any
     var currentDisplayId = 0
 
@@ -182,17 +234,32 @@ object YAMFManager : IYAMFManager.Stub() {
     }
 
     /** Registers a freshly created window and makes it the current navigation bar target. */
+    @Synchronized
     fun registerWindow(displayId: Int, window: AppWindow) {
         windowsByDisplay[displayId] = window
         activeDisplayId = displayId
+        if (windowsByDisplay.size == 1) {
+            runCatching {
+                Instances.activityTaskManager
+                    .registerTaskStackListener(taskStackListenerFor(window.context.classLoader))
+            }.onFailure { log(TAG, "cannot listen to the task stack", it) }
+        }
     }
 
+    @Synchronized
     fun removeWindow(id: Int) {
         windowsByDisplay.remove(id)
         lastUseAt.remove(id)
         if (activeDisplayId == id) activeDisplayId = -1
         ImeVisibilityBridge.onDisplayLost(id)
         if (windows.remove(id)) notifyOpenCount()
+        if (windowsByDisplay.isEmpty()) {
+            taskStackListener?.let { listener ->
+                runCatching {
+                    Instances.activityTaskManager.unregisterTaskStackListener(listener)
+                }.onFailure { log(TAG, "cannot stop listening to the task stack", it) }
+            }
+        }
     }
 
     /** True when [displayId] hosts one of the floating windows. */
@@ -392,7 +459,9 @@ object YAMFManager : IYAMFManager.Stub() {
      * independently and failures are skipped.
      */
     override fun getAppListAsync(callback: IAppListCallback) {
-        runMain {
+        // Resolving every launcher activity is a binder call per app; on the main thread it held
+        // the whole system UI for the length of the enumeration.
+        runIO {
             runCatching {
                 val showApps: MutableList<AppInfo> = mutableListOf()
                 val users = mutableMapOf<Int, String>()
@@ -432,7 +501,8 @@ object YAMFManager : IYAMFManager.Stub() {
                     }
                 }
 
-                showApps.chunked(5).forEach { chunk ->
+                // A larger chunk: every callback is a synchronous binder round trip to the app.
+                showApps.chunked(25).forEach { chunk ->
                     runCatching { callback.onAppListReceived(chunk.toMutableList()) }
                         .onFailure { log(TAG, "app list callback failed", it) }
                 }

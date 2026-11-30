@@ -17,7 +17,6 @@ import androidx.appcompat.view.ContextThemeWrapper
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
-import androidx.core.widget.doOnTextChanged
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
@@ -42,8 +41,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import javax.inject.Inject
-import kotlin.collections.sortedBy
-import kotlin.time.Duration.Companion.milliseconds
 
 @AndroidEntryPoint
 class AppListWindow :  LifecycleService() {
@@ -59,6 +56,10 @@ class AppListWindow :  LifecycleService() {
     var userId = 0
     private var apps: MutableList<AppInfo> = mutableListOf()
     private var showApps: MutableList<AppInfo> = mutableListOf()
+
+    /** Lowercased label per app, resolved once so sorting and search never ask PackageManager. */
+    private val labels = HashMap<String, String>()
+
     private lateinit var rvAdapter: AppListAdapter
     private lateinit var windowManager: WindowManager
 
@@ -164,6 +165,17 @@ class AppListWindow :  LifecycleService() {
 
                         override fun onAppListFinished() {
                             lifecycleScope.launch(Dispatchers.Main) {
+                                if (destroyed) return@launch
+                                // One label per app is a resource load: resolve them off the main
+                                // thread, then sort and filter from this map.
+                                withContext(Dispatchers.IO) {
+                                    val pm = packageManager
+                                    apps.forEach { app ->
+                                        labels[componentKey(app)] =
+                                            app.activityInfo.loadLabel(pm).toString()
+                                                .lowercase(Locale.ROOT)
+                                    }
+                                }
 
                                 val userIds = apps.map { it.userId }.distinct()
 
@@ -175,13 +187,7 @@ class AppListWindow :  LifecycleService() {
 
                                     binding.btnUser.text = selectedUserName
 
-                                    showApps = apps.filter { it.userId == selectedUserId }
-                                        .sortedBy {
-                                            it.activityInfo
-                                                .loadLabel(this@AppListWindow.packageManager).toString()
-                                                .lowercase(Locale.ROOT)
-                                        }
-                                        .toMutableList()
+                                    showApps = sortedByLabel(apps.filter { it.userId == selectedUserId })
                                 } else {
                                     showApps.clear()
                                 }
@@ -198,11 +204,7 @@ class AppListWindow :  LifecycleService() {
                                             val filteredApps = if (query.isEmpty()) {
                                                 showApps
                                             } else {
-                                                showApps.filter {
-                                                    it.activityInfo.loadLabel(packageManager).toString()
-                                                        .lowercase(Locale.ROOT)
-                                                        .contains(query)
-                                                }
+                                                showApps.filter { labelOf(it).contains(query) }
                                             }
 
                                             withContext(Dispatchers.Main) {
@@ -255,7 +257,7 @@ class AppListWindow :  LifecycleService() {
                                 }
 
                                 binding.rv.layoutManager = GridLayoutManager(this@AppListWindow, 4)
-                                rvAdapter = AppListAdapter(clickListener, arrayListOf(), longClickListener)
+                                rvAdapter = AppListAdapter(clickListener, arrayListOf(), longClickListener, scope)
                                 binding.rv.adapter = rvAdapter
                                 rvAdapter.setData(showApps)
                                 rvAdapter.notifyDataSetChanged()
@@ -270,17 +272,19 @@ class AppListWindow :  LifecycleService() {
     }
 
     private fun onSelectUser(userId: Int) {
-        showApps = apps
-        showApps = showApps.filter { app -> app.userId == userId } as MutableList<AppInfo>
-        showApps.sortedBy {
-            it.activityInfo
-                .loadLabel(this@AppListWindow.packageManager).toString()
-                .lowercase(Locale.ROOT)
-        }.toMutableList()
+        showApps = sortedByLabel(apps.filter { app -> app.userId == userId })
 
         rvAdapter.setData(showApps)
         rvAdapter.notifyDataSetChanged()
     }
+
+    private fun componentKey(appInfo: AppInfo): String =
+        "${appInfo.activityInfo.packageName}/${appInfo.activityInfo.name}"
+
+    private fun labelOf(appInfo: AppInfo): String = labels[componentKey(appInfo)] ?: ""
+
+    private fun sortedByLabel(apps: List<AppInfo>): MutableList<AppInfo> =
+        apps.sortedBy { labelOf(it) }.toMutableList()
 
     private fun close() {
         closeGuard.runOnce { stopSelf() }

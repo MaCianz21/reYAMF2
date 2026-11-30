@@ -45,6 +45,9 @@ object NavKeyRouter {
     /** Returns true when the event was handled and must not reach the system. */
     fun onInjectedEvent(event: InputEvent?): Boolean {
         val key = event as? KeyEvent ?: return false
+        // Only the navigation keys are ours to route, and this is the check that every injected
+        // key meets: it runs before the display lookup so typing pays nothing for it.
+        if (!isNavigationKey(key.keyCode)) return false
         // Keys that already target a window's display are our own re-injection; let them pass.
         // getDisplayId() is a hidden API, hence the reflective read.
         val displayId = runCatching { key.invokeMethodAs<Int>("getDisplayId") }
@@ -53,7 +56,6 @@ object NavKeyRouter {
         // display); only our own re-injections carry a window's virtual display id (> 0). Filtering
         // on "== 0" dropped every real press, so anything above the default display is our echo.
         if (displayId > Display.DEFAULT_DISPLAY) return false
-        if (!isNavigationKey(key.keyCode)) return false
         // The taskbar can press the back key by itself right after its back call was claimed;
         // that copy is dropped so the app inside the window goes back once.
         if (key.keyCode == KeyEvent.KEYCODE_BACK && key.action == KeyEvent.ACTION_DOWN &&

@@ -16,6 +16,7 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.app.NotificationCompat
@@ -29,13 +30,18 @@ import com.mja.reyamf.databinding.SidebarLayoutBinding
 import com.mja.reyamf.manager.services.YAMFManagerProxy
 import com.mja.reyamf.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIFICATION_ID
 import com.mja.reyamf.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIF_CHANNEL_ID
+import com.mja.reyamf.xposed.utils.dpToPx
 import com.mja.reyamf.xposed.utils.vibratePhone
+import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.mja.reyamf.common.model.Config as YAMFConfig
+
+/** How far the pill has to be swiped away from its edge to open the menu. */
+private const val OPEN_SWIPE_DP = 48
 
 class SidebarService : Service() {
 
@@ -52,7 +58,7 @@ class SidebarService : Service() {
     private var initialTouchY: Float = 0.toFloat()
     private var job: Job? = null
     private var movable = false
-    private var swipeX = 0
+    private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
 
     var userId = 0
     private var orientation = 0
@@ -69,6 +75,15 @@ class SidebarService : Service() {
 
         if (!isServiceRunning) {
             isServiceRunning = true
+            // The app, the boot receiver and the menu all reach the service here, so the setting
+            // is enforced here too: with it off, nothing used to check and the window came back
+            // every time anything started the service.
+            if (!isSidebarEnabled()) {
+                isServiceRunning = false
+                setServiceState(this, ServiceState.STOPPED)
+                stopSelf()
+                return
+            }
             runCatching { initSidebar() }.onFailure {
                 Log.e("reYAMF", "Failed to start the sidebar", it)
                 isServiceRunning = false
@@ -77,6 +92,11 @@ class SidebarService : Service() {
             }
         }
     }
+
+    /** The sidebar is turned on and off from the app's settings screen. */
+    private fun isSidebarEnabled(): Boolean = runCatching {
+        gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java)?.enableSidebar ?: true
+    }.getOrDefault(true)
 
     private fun initSidebar() {
         val themedContext = ContextThemeWrapper(this, R.style.Theme_Reyamf)
@@ -100,8 +120,6 @@ class SidebarService : Service() {
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         windowManager.addView(binding.root, params)
-
-        params.x = if (config.sidebarPosition) 100000 else -100000
 
         val displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
         val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
@@ -164,6 +182,15 @@ class SidebarService : Service() {
                     true
                 }
 
+                MotionEvent.ACTION_CANCEL -> {
+                    // The gesture ended without a lift; the position it reached still stands.
+                    if (movable) {
+                        movable = false
+                        persistPosition()
+                    }
+                    true
+                }
+
                 else -> false
             }
         }
@@ -186,11 +213,13 @@ class SidebarService : Service() {
             when (rotation) {
                 Surface.ROTATION_0, Surface.ROTATION_180 -> {
                     params.y = config.portraitY
+                    params.x = sidebarX()
                     updatePosition()
                     newOrientation = 0
                 }
                 Surface.ROTATION_90, Surface.ROTATION_270 -> {
                     params.y = config.landscapeY
+                    params.x = sidebarX()
                     updatePosition()
                     newOrientation = 1
                 }
@@ -205,10 +234,20 @@ class SidebarService : Service() {
 
     private fun openApp(event: MotionEvent): Boolean {
         job?.cancel()
+        val dragged = movable
         movable = false
+        if (dragged) persistPosition()
 
-        val tapped = initialTouchY == event.rawY
-        val swiped = swipeX > 200
+        val dx = event.rawX - initialTouchX
+        val dy = event.rawY - initialTouchY
+        // A tap is judged by how far the finger travelled: comparing the lift's position with the
+        // press's only matched when the finger had not moved a single pixel, so a tap almost never
+        // opened the menu. A short swipe away from the docked edge opens it as well, so the pill
+        // does not have to be hit precisely.
+        val tapped = hypot(dx, dy) < touchSlop
+        // Away from the docked edge: rightwards on the left, leftwards on the right.
+        val awayFromEdge = if (config.sidebarPosition) -dx else dx
+        val swiped = awayFromEdge > OPEN_SWIPE_DP.dpToPx()
         if (tapped || swiped) {
             vibratePhone(this)
             // Android 12+ can refuse a background service start. Only collapse the sidebar
@@ -226,12 +265,10 @@ class SidebarService : Service() {
             }
         }
 
-        if (swiped) swipeX = 0
         return true
     }
 
     private fun moveSidebar(event: MotionEvent): Boolean {
-        swipeX = event.rawX.toInt()
         params.y = initialY + (event.rawY - initialTouchY).toInt()
 
         if (movable) {
@@ -250,10 +287,19 @@ class SidebarService : Service() {
                     }
                 }
             }
-
-            YAMFManagerProxy.updateConfig(gson.toJson(config))
         }
         return true
+    }
+
+    /**
+     * Writes the dragged position once, when the gesture ends.
+     *
+     * Persisting it per ACTION_MOVE meant a binder call, a JSON serialisation and a write to
+     * /data/system/reYAMF.json for every frame of the drag, for a position only the end of the
+     * drag can settle.
+     */
+    private fun persistPosition() {
+        YAMFManagerProxy.updateConfig(gson.toJson(config))
     }
 
 
@@ -295,6 +341,18 @@ class SidebarService : Service() {
         if (!::windowManager.isInitialized || !::binding.isInitialized) return
         runCatching { windowManager.updateViewLayout(binding.root, params) }
             .onFailure { Log.d("reYAMF", "the sidebar window is gone", it) }
+    }
+
+    /**
+     * Screen x that docks the pill against the edge it belongs to.
+     *
+     * It used to be placed at +/-100000, which put the window entirely off screen: the pill
+     * could be neither seen nor touched, so the collapsed sidebar was unreachable.
+     */
+    private fun sidebarX(): Int {
+        if (!::binding.isInitialized) return 0
+        val screen = resources.displayMetrics.widthPixels
+        return if (config.sidebarPosition) (screen - binding.root.width).coerceAtLeast(0) else 0
     }
 
     private fun detachWindow() {

@@ -58,6 +58,8 @@ class SidebarMenuService() : LifecycleService() {
         const val TAG = "reYAMF_SideBar"
         const val SERVICE_NOTIFICATION_ID = 1
         const val SERVICE_NOTIF_CHANNEL_ID = "BatteryMonitorChannel"
+        /** How long the saved apps wait for the module to describe the live app list. */
+        private const val APP_LIST_TIMEOUT_MS = 2500L
     }
 
     @Inject
@@ -144,6 +146,23 @@ class SidebarMenuService() : LifecycleService() {
 
         showApp.observe(this) { sidebarApp ->
             val receivedApps = mutableListOf<AppInfo>()
+            var published = false
+            fun publish(apps: List<AppInfo>) {
+                if (published) return
+                published = true
+                rvAdapter.setData(apps)
+                rvAdapter.notifyDataSetChanged()
+                binding.rvSideBarMenu.scrollToPosition(0)
+                binding.cpiLoading.isVisible = false
+                binding.tvEmpty.isVisible = apps.isEmpty()
+            }
+            // The module answers on its own schedule and not at all when it is not running. The
+            // saved apps are this app's own data, so they are shown regardless instead of leaving
+            // the menu on a spinner that never stops.
+            val fallback = lifecycleScope.launch {
+                delay(APP_LIST_TIMEOUT_MS)
+                publish(sidebarApp)
+            }
             YAMFManagerProxy.getAppListAsync(object : IAppListCallback.Stub() {
                 override fun onAppListReceived(appList: MutableList<AppInfo>) {
                     receivedApps.addAll(appList)
@@ -151,16 +170,12 @@ class SidebarMenuService() : LifecycleService() {
 
                 override fun onAppListFinished() {
                     lifecycleScope.launch(Dispatchers.Main) {
-                        val commonApps = sidebarApp.filter { app1 ->
-                            receivedApps.any { app2 ->
-                                app1.activityInfo.componentName == app2.activityInfo.componentName
+                        fallback.cancel()
+                        publish(sidebarApp.filter { saved ->
+                            receivedApps.any {
+                                it.activityInfo.componentName == saved.activityInfo.componentName
                             }
-                        }.toMutableList()
-
-                        rvAdapter.setData(commonApps)
-                        rvAdapter.notifyDataSetChanged()
-                        binding.rvSideBarMenu.scrollToPosition(0)
-                        binding.cpiLoading.isVisible = false
+                        })
                     }
                 }
             })
@@ -178,10 +193,14 @@ class SidebarMenuService() : LifecycleService() {
             }
         }
 
+        // The tool row is a toggle: tapping the dots again folds it back instead of only ever
+        // opening it, which left closing the whole menu as the way to put it away.
         binding.ivExtraTool.setOnClickListener {
-            animateAlpha(binding.cvExtraTool, 0f, 1f)
-
-            true
+            if (binding.cvExtraTool.isVisible) {
+                animateAlpha(binding.cvExtraTool, 1f, 0f)
+            } else {
+                animateAlpha(binding.cvExtraTool, 0f, 1f)
+            }
         }
 
         binding.root.setOnClickListener {
@@ -204,6 +223,9 @@ class SidebarMenuService() : LifecycleService() {
 
         binding.ibKillSidebar.setOnClickListener {
             detachWindow()
+            // Closing the sidebar meant only this menu: the collapsed pill stayed on screen.
+            runCatching { stopService(Intent(this@SidebarMenuService, SidebarService::class.java)) }
+                .onFailure { Log.d(TAG, "cannot stop the sidebar pill", it) }
             stopSelf()
             setServiceState(this, ServiceState.STOPPED)
         }
@@ -365,10 +387,14 @@ class SidebarMenuService() : LifecycleService() {
         detachWindow()
         setServiceState(this, ServiceState.STOPPED)
         stopSelf()
-        // Bring the collapsed sidebar back. Android 12+ may refuse a background service start;
-        // that must not escape as a crash, the user can start the sidebar from the app again.
-        runCatching { startService(Intent(this, SidebarService::class.java)) }
-            .onFailure { Log.e(TAG, "cannot restart the sidebar service", it) }
+        // Bring the collapsed sidebar back, unless it was turned off in the app: restarting it
+        // regardless is what made the sidebar ignore its own setting.
+        if (config.enableSidebar) {
+            // Android 12+ may refuse a background service start; that must not escape as a crash,
+            // the user can start the sidebar from the app again.
+            runCatching { startService(Intent(this, SidebarService::class.java)) }
+                .onFailure { Log.e(TAG, "cannot restart the sidebar service", it) }
+        }
     }
 
     override fun onDestroy() {

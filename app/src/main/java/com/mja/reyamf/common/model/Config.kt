@@ -40,6 +40,8 @@ data class Config(
     var enableSidebar: Boolean = true,
     var sidebarTransparency: Int = 80,
     var windowRoundedCorner: Int = 20,
+    /** Thickness of the window's outline, in dp; 0 draws no outline. */
+    var windowBorderWidth: Int = 3,
     var sidebarPosition: Boolean = false,
     var animationSpeed: Float = 5100f
 ) {

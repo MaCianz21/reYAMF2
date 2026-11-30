@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.Display
 import android.view.WindowInsets
+import com.mja.reyamf.BuildConfig
 import com.mja.reyamf.common.reflect.findFieldOrNull
 import com.mja.reyamf.common.reflect.findMethodOrNull
 import com.mja.reyamf.common.reflect.getObject
@@ -33,6 +34,16 @@ import com.mja.reyamf.xposed.utils.Instances
  */
 object ImeVisibilityBridge {
     private const val TAG = "reYAMF_ImeBridge"
+
+    /**
+     * Debug trace of a decision this bridge made.
+     *
+     * These run on every keyboard request and on every tap inside a window, and the message is
+     * only built when debug logging is on, so a release build pays nothing for them.
+     */
+    private inline fun trace(message: () -> String) {
+        if (BuildConfig.DEBUG) Log.d(TAG, message())
+    }
 
     /** The keyboard's bit in the insets types, which the window manager numbers the same way. */
     private const val IME_TYPE = 8
@@ -132,12 +143,12 @@ object ImeVisibilityBridge {
         if (!keepsTabletKeyboard) return false
         val wantsIme = keptWindowRequestsIme()
         val editor = keptDisplayHasImeFocus()
-        Log.i(TAG, "hide for display $keptDisplayId: app asks for ime=$wantsIme editor=$editor")
+        trace { "hide for display $keptDisplayId: app asks for ime=$wantsIme editor=$editor" }
         if (wantsIme && editor) {
-            Log.i(TAG, "dropped a hide the fallback display invented")
+            trace { "dropped a hide the fallback display invented" }
             return true
         }
-        Log.i(TAG, "the window of display $keptDisplayId is done typing, letting the hide through")
+        trace { "the window of display $keptDisplayId is done typing, letting the hide through" }
         onHideRequested()
         return false
     }
@@ -288,12 +299,12 @@ object ImeVisibilityBridge {
         val displayId = displayOf(token) ?: activeDisplay() ?: return
         if (!YAMFManager.hostsWindow(displayId)) return
         if (token == null && userClosed) {
-            Log.i(TAG, "dropped a show the tablet display started after the user closed it")
+            trace { "dropped a show the tablet display started after the user closed it" }
             return
         }
         if (token != null) userClosed = false
         if (keptDisplayId != displayId) {
-            Log.i(TAG, "keeping the tablet keyboard up for display $displayId")
+            trace { "keeping the tablet keyboard up for display $displayId" }
         }
         keptDisplayId = displayId
         keptToken = token
@@ -320,8 +331,10 @@ object ImeVisibilityBridge {
         if (!requested) {
             val focused = keepsTabletKeyboard && keptDisplayHasImeFocus()
             val wantsIme = keptWindowRequestsIme()
-            Log.i(TAG, "withdrawal token=${token != null} keep=$keptDisplayId editor=$focused " +
-                    "appWants=$wantsIme")
+            trace {
+                "withdrawal token=${token != null} keep=$keptDisplayId editor=$focused " +
+                        "appWants=$wantsIme"
+            }
             // The app's own request is what the override protects: once it no longer asks for the
             // keyboard, the withdrawal is the truth and the keyboard has to go.
             if (token == null && focused && wantsIme) return true
@@ -330,7 +343,7 @@ object ImeVisibilityBridge {
             if (activeDisplay() != null) hideLater()
             return false
         }
-        Log.i(TAG, "show request token=${token != null} userClosed=$userClosed")
+        trace { "show request token=${token != null} userClosed=$userClosed" }
         // A request without a token is the display re-asking on its own, which must not reopen
         // what the user closed; a tokenised one comes from the app's window and does.
         if (token == null && userClosed) return false
@@ -372,7 +385,7 @@ object ImeVisibilityBridge {
     /** The app asked to hide the keyboard (or lost its editor), so stop keeping it up. */
     fun onHideRequested() {
         if (keptDisplayId > 0) {
-            Log.i(TAG, "releasing the tablet keyboard of display $keptDisplayId")
+            trace { "releasing the tablet keyboard of display $keptDisplayId" }
         }
         dropKeep()
     }
@@ -405,7 +418,7 @@ object ImeVisibilityBridge {
      */
     fun onDisplayLost(displayId: Int) {
         if (keptDisplayId != displayId) return
-        Log.i(TAG, "the window of display $displayId is gone, hiding its keyboard")
+        trace { "the window of display $displayId is gone, hiding its keyboard" }
         releaseKeyboard()
     }
 
@@ -480,7 +493,7 @@ object ImeVisibilityBridge {
         mainHandler.postDelayed({
             // A request for the keyboard after the tap means it was a field after all.
             if (generation == showGeneration && keptDisplayId == displayId && tabletKeyboardUp()) {
-                Log.i(TAG, "a tap inside the window left the field, hiding the tablet keyboard")
+                trace { "a tap inside the window left the field, hiding the tablet keyboard" }
                 releaseKeyboard()
             }
         }, TAP_HIDE_DELAY_MS)
@@ -513,7 +526,7 @@ object ImeVisibilityBridge {
             if (!YAMFManager.hostsWindow(displayId)) return
             if (keptDisplayId > 0 && displayId != keptDisplayId) return
         }
-        Log.i(TAG, "app hide: window display=${displayId ?: -1} keep=$keptDisplayId up=${tabletKeyboardUp()}")
+        trace { "app hide: window display=${displayId ?: -1} keep=$keptDisplayId up=${tabletKeyboardUp()}" }
         if (!tabletKeyboardUp()) return
         releaseKeyboard()
     }
@@ -524,7 +537,7 @@ object ImeVisibilityBridge {
      * calls back into the window manager.
      */
     private fun hideLater() {
-        Log.i(TAG, "the app withdrew the keyboard, closing it once the window manager returns")
+        trace { "the app withdrew the keyboard, closing it once the window manager returns" }
         if (!tabletKeyboardUp()) {
             dropKeep()
             return
@@ -567,7 +580,7 @@ object ImeVisibilityBridge {
             if (!current && !byToken) {
                 Log.w(TAG, "let the tablet keyboard go without hiding it")
             } else {
-                Log.i(TAG, "closed the tablet keyboard (token=$byToken current=$current)")
+                trace { "closed the tablet keyboard (token=$byToken current=$current)" }
             }
         } finally {
             releasing.set(false)
@@ -605,7 +618,7 @@ object ImeVisibilityBridge {
     private fun keepActiveDisplay() {
         val displayId = activeDisplay() ?: return
         if (keptDisplayId != displayId) {
-            Log.i(TAG, "keeping the tablet keyboard up for display $displayId")
+            trace { "keeping the tablet keyboard up for display $displayId" }
             keptDisplayId = displayId
             keptToken = null
         }
