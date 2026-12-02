@@ -4,11 +4,11 @@ data class Config(
     var reduceDPI: Int = 50,
     /*
      * VIRTUAL_DISPLAY_FLAG_SECURE                          1 << 2
+     * VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY                1 << 3
      * VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT            1 << 7
-     * VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS  1 << 9
      * VIRTUAL_DISPLAY_FLAG_TRUSTED                         1 << 10
      */
-    var flags: Int = 1668,
+    var flags: Int = 1164,
     var coloredController: Boolean = false,
     /*
      * 0: move task only
@@ -22,12 +22,6 @@ data class Config(
     */
     var surfaceView: Int = 1,
     var recentBackHome: Boolean = false,
-    /*
-     * False keeps the tablet's own, full-size keyboard while the text goes to the window; true
-     * draws the keyboard inside the window. The tablet keyboard is kept up by
-     * [com.mja.reyamf.xposed.services.ImeVisibilityBridge], which the framework's own insets
-     * pipeline would otherwise cancel as soon as the keyboard is drawn.
-     */
     var showImeInWindow: Boolean = false,
     var defaultWindowWidth: Int = 280,
     var defaultWindowHeight: Int = 380,
@@ -40,9 +34,18 @@ data class Config(
     var enableSidebar: Boolean = true,
     var sidebarTransparency: Int = 80,
     var windowRoundedCorner: Int = 20,
-    /** Thickness of the window's outline, in dp; 0 draws no outline. */
-    var windowBorderWidth: Int = 7,
-    var sidebarPosition: Boolean = false
+    var sidebarPosition: Boolean = false,
+    /*
+     * animationSpeed: duration in milliseconds for window animations.
+     * 0   = disabled (instant, no animation)
+     * 1–2000 = animation duration in ms (default: 300ms)
+     */
+    var animationSpeed: Float = 300f,
+    /**
+     * When true, intents targeting an app that is already open in a reYAMF freeform window
+     * will be redirected to that window instead of launching on the main display.
+     */
+    var redirectIntentToFreeform: Boolean = true
 ) {
     data class HookLauncher(
         var hookRecents: Boolean = true,

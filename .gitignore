@@ -13,9 +13,3 @@
 .externalNativeBuild
 .cxx
 local.properties
-*.jks
-*.keystore
-keystore.properties
-*.apk
-.kotlin/
-/AGENTS.md

@@ -19,29 +19,33 @@ object UserService {
     private val uidObserver = object : UidObserverAdapter() {
         override fun onUidActive(uid: Int) {
             if (uid != appUid) return
-            try {
-                val provider = ActivityManagerApis.getContentProviderExternal(
-                    PROVIDER_AUTHORITY,
-                    0,
-                    null,
-                    null
-                )
-                if (provider == null) {
-                    log(TAG, "Failed to get content provider")
-                    return
-                }
-                val extras = Bundle()
-                extras.putBinder("binder", YAMFManager)
-                val attr = AttributionSource.Builder(1000).setPackageName("android").build()
-                val reply = provider.call(attr, PROVIDER_AUTHORITY, "", null, extras)
-                if (reply == null) {
-                    log(TAG, "Failed to send binder to app")
-                    return
-                }
-                log(TAG, "Send binder to app")
-            } catch (e: Throwable) {
-                log(TAG, "Failed to send binder to app", e)
+            sendBinderToApp()
+        }
+    }
+
+    fun sendBinderToApp() {
+        try {
+            val provider = ActivityManagerApis.getContentProviderExternal(
+                PROVIDER_AUTHORITY,
+                0,
+                null,
+                null
+            )
+            if (provider == null) {
+                log(TAG, "Failed to get content provider")
+                return
             }
+            val extras = Bundle()
+            extras.putBinder("binder", YAMFManager)
+            val attr = AttributionSource.Builder(1000).setPackageName("android").build()
+            val reply = provider.call(attr, PROVIDER_AUTHORITY, "", null, extras)
+            if (reply == null) {
+                log(TAG, "Failed to send binder to app")
+                return
+            }
+            log(TAG, "Send binder to app")
+        } catch (e: Throwable) {
+            log(TAG, "Failed to send binder to app", e)
         }
     }
 
@@ -52,10 +56,7 @@ object UserService {
         log(TAG, "App uid: $appUid")
         log(TAG, "Register uid observer")
 
-        if (!waitSystemService("activity")) {
-            log(TAG, "activity service never appeared, uid observer not registered")
-            return
-        }
+        waitSystemService("activity")
         ActivityManagerApis.registerUidObserver(
             uidObserver,
             ActivityManagerHidden.UID_OBSERVER_ACTIVE,
@@ -64,12 +65,9 @@ object UserService {
         )
     }
 
-    /** Waits for a system service with a bounded number of attempts. */
-    private fun waitSystemService(name: String, attempts: Int = 60): Boolean {
-        repeat(attempts) {
-            if (ServiceManager.getService(name) != null) return true
+    private fun waitSystemService(name: String) {
+        while (ServiceManager.getService(name) == null) {
             Thread.sleep(1000)
         }
-        return ServiceManager.getService(name) != null
     }
 }

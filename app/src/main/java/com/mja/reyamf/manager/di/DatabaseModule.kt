@@ -22,7 +22,7 @@ class DatabaseModule {
             ReyamfDatabase::class.java,
             "reyamf.db"
         )
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            .fallbackToDestructiveMigration(false)
             .build()
     }
 

@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
@@ -17,26 +19,30 @@
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:description="@string/xposeddescription"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Reyamf"
-        tools:targetApi="36" >
+        tools:targetApi="35" >
         <service
             android:name=".manager.sidebar.SidebarService"
             android:enabled="true"
             android:exported="true" >
         </service>
-<!--        <service-->
-<!--            android:name=".manager.services.Window"-->
-<!--            android:enabled="true"-->
-<!--            android:exported="true" />-->
+        <service
+            android:name=".manager.window.WindowService"
+            android:enabled="true"
+            android:exported="true" >
+            <intent-filter>
+                <action android:name="com.mja.reyamf.ACTION_WINDOW_SERVICE" />
+            </intent-filter>
+        </service>
         <service
             android:name=".manager.applist.AppListWindow"
             android:enabled="true"
             android:exported="true" />
         <service
             android:name=".manager.sidebar.SidebarMenuService"
+            android:foregroundServiceType="systemExempted"
             android:enabled="true" />
 
         <activity
@@ -96,7 +102,7 @@
         <service
             android:name=".manager.services.AccessibilityService"
             android:exported="false"
-            android:label="reYAMF2 Accessibility Service"
+            android:label="reYAMF Accessibility Service"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" >
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -116,6 +122,18 @@
             </intent-filter>
         </receiver>
 
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="@string/xposeddescription" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="93" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
     </application>
 
 </manifest>
