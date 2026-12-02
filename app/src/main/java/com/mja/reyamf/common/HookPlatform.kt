@@ -3,6 +3,7 @@ package com.mja.reyamf.common
 import android.content.Context
 import android.content.res.Resources
 import android.util.Log
+import java.lang.reflect.Method
 
 /**
  * Seam between the shared module code and whichever hook framework was compiled in.
@@ -13,6 +14,29 @@ import android.util.Log
  * need to know which framework is running.
  */
 object HookPlatform {
+    /** What a before-hook wants done with the call it intercepted. */
+    sealed interface HookResult {
+        /** Replace the method's result and skip its body. */
+        data class Replace(val value: Any?) : HookResult
+
+        /** Let the call proceed untouched. */
+        data object Continue : HookResult
+    }
+
+    /**
+     * One hook framework's before-hook registration.
+     *
+     * Shared system_server code needs a handful of hooks, but XposedBridge is only linked into
+     * the legacy flavour and libxposed only into the vector one. Each entry point installs its own
+     * implementation here; the hook target and the decision stay shared.
+     */
+    interface BeforeHooker {
+        fun hookBefore(method: Method, block: (thisObject: Any?, args: Array<Any?>) -> HookResult)
+    }
+
+    @Volatile
+    var beforeHooker: BeforeHooker? = null
+
     @Volatile
     var logSink: ((Int, String, String, Throwable?) -> Unit)? = null
 

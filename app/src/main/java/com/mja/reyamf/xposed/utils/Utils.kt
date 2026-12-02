@@ -34,25 +34,21 @@ import android.widget.LinearLayout
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.resource.bitmap.CenterCrop
 import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
-import com.github.kyuubiran.ezxhelper.utils.argTypes
-import com.github.kyuubiran.ezxhelper.utils.args
-import com.github.kyuubiran.ezxhelper.utils.invokeMethod
-import com.github.kyuubiran.ezxhelper.utils.newInstance
-import com.mja.reyamf.common.gson
+import com.mja.reyamf.common.HookPlatform
 import com.mja.reyamf.common.model.StartCmd
 import com.mja.reyamf.common.onException
-import com.mja.reyamf.manager.services.YAMFManagerProxy
+import com.mja.reyamf.common.reflect.argTypes
+import com.mja.reyamf.common.reflect.args
+import com.mja.reyamf.common.reflect.invokeMethod
+import com.mja.reyamf.common.reflect.newInstance
 import com.mja.reyamf.xposed.services.YAMFManager
-import de.robv.android.xposed.XposedBridge
-import com.mja.reyamf.common.model.Config as YAMFConfig
 
 fun log(tag: String, message: String) {
-    XposedBridge.log("[$tag] $message")
+    HookPlatform.log(android.util.Log.INFO, tag, message)
 }
 
 fun log(tag: String, message: String, t: Throwable) {
-    XposedBridge.log("[$tag] $message")
-    XposedBridge.log(t)
+    HookPlatform.log(android.util.Log.ERROR, tag, message, t)
 }
 
 @SuppressLint("MissingPermission")
@@ -173,23 +169,10 @@ fun vibratePhone(context: Context) {
 }
 
 /**
- * Returns the effective animation duration in ms from config and system animator scale.
- * Returns 0L when animations are disabled (animationSpeed <= 0).
+ * Returns the effective animation duration in ms: a fixed 300 ms scaled by the system's animator
+ * duration scale, so "remove animations" still turns them off.
  */
 private fun getEffectiveAnimationDuration(context: Context?): Long {
-    val rawSpeed = try {
-        gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java).animationSpeed
-    } catch (e: Exception) {
-        try {
-            gson.fromJson(YAMFManager.configJson, YAMFConfig::class.java).animationSpeed
-        } catch (e2: Exception) {
-            300f
-        }
-    }
-    // Map legacy 5100f sentinel to default 300ms
-    val speed = if (rawSpeed >= 5100f) 300f else rawSpeed
-    if (speed <= 0f) return 0L
-
     val scale = if (context != null) {
         try {
             Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
@@ -198,7 +181,8 @@ private fun getEffectiveAnimationDuration(context: Context?): Long {
         }
     } else 1.0f
 
-    return (speed * scale).toLong().coerceAtLeast(1L)
+    if (scale <= 0f) return 0L
+    return (300f * scale).toLong().coerceAtLeast(1L)
 }
 
 fun animateResize(

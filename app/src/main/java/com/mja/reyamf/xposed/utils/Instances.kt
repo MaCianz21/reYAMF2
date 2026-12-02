@@ -15,7 +15,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.constraintlayout.widget.ConstraintLayout
 import com.android.internal.statusbar.IStatusBarService
-import com.github.kyuubiran.ezxhelper.utils.getObjectAs
+import com.mja.reyamf.common.reflect.getObjectAs
 
 @SuppressLint("StaticFieldLeak")
 object Instances {
@@ -43,8 +43,18 @@ object Instances {
         private set
     lateinit var systemContext: Context
         private set
+
+    /** Resolved once: every window creation asked for it, and each ask is a field scan. */
+    @Volatile
+    private var cachedUiContext: Context? = null
+
+    /**
+     * Newer system_server builds do not guarantee mUiContext, so fall back to the AMS context.
+     */
     val systemUiContext: Context
-        get() = activityManagerService.getObjectAs("mUiContext")
+        get() = cachedUiContext ?: runCatching {
+            activityManagerService.getObjectAs<Context>("mUiContext")
+        }.getOrNull()?.also { cachedUiContext = it } ?: systemContext
 
 
     fun init(activityManagerService: Any) {

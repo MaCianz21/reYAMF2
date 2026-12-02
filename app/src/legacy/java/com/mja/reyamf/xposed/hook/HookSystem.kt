@@ -25,12 +25,30 @@ import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.XposedHelpers.findAndHookMethod
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import java.lang.reflect.Method
 import kotlin.concurrent.thread
 
 
 class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
     companion object {
         private const val TAG = "reYAMF_HookSystem"
+
+        /** XposedBridge's before-hook, behind the flavour-neutral seam. */
+        private object LegacyBeforeHooker : HookPlatform.BeforeHooker {
+            override fun hookBefore(
+                method: Method,
+                block: (thisObject: Any?, args: Array<Any?>) -> HookPlatform.HookResult
+            ) {
+                XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        when (val result = block(param.thisObject, param.args ?: emptyArray())) {
+                            is HookPlatform.HookResult.Replace -> param.result = result.value
+                            HookPlatform.HookResult.Continue -> Unit
+                        }
+                    }
+                })
+            }
+        }
     }
 
     override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
@@ -42,6 +60,7 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
         }
         HookPlatform.applicationProvider = { AndroidAppHelper.currentApplication() }
         HookPlatform.moduleAssetPathAdder = { resources -> EzXHelperInit.addModuleAssetPath(resources) }
+        HookPlatform.beforeHooker = LegacyBeforeHooker
     }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
@@ -50,6 +69,7 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
         log(TAG, "buildtype: ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) ${BuildConfig.BUILD_TYPE}")
         EzXHelperInit.initHandleLoadPackage(lpparam)
         Initiator.init(lpparam.classLoader)
+        ActivityStarterHook.install(LegacyBeforeHooker, lpparam.classLoader)
 
         var serviceManagerHook: XC_MethodHook.Unhook? = null
         runCatching {

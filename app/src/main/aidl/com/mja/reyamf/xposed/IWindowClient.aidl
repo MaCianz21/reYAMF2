@@ -14,4 +14,8 @@ interface IWindowClient {
     void onTopDisplayChanged(int topDisplayId);
 
     void onResetAllWindow();
+
+    void onTabletKeyboardChanged(int displayId, boolean shown, int keyboardTop);
+
+    void onHomePressed(int displayId);
 }

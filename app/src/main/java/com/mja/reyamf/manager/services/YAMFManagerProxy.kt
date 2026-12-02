@@ -161,4 +161,16 @@ object YAMFManagerProxy : IYAMFManager, DeathRecipient {
     override fun windowMovedToTop(displayId: Int) {
         service?.windowMovedToTop(displayId)
     }
+
+    override fun setWindowInteractive(displayId: Int, interactive: Boolean) {
+        service?.setWindowInteractive(displayId, interactive)
+    }
+
+    override fun notifyWindowUsed(displayId: Int) {
+        runCatching { service?.notifyWindowUsed(displayId) }
+    }
+
+    override fun notifyWindowTapped(displayId: Int) {
+        runCatching { service?.notifyWindowTapped(displayId) }
+    }
 }

@@ -75,12 +75,18 @@ object NavKeyRouter {
             return wasHandled
         }
 
-        val window = YAMFManager.activeWindow()
-        if (window == null || !window.canReceiveKeys) {
+        val windowDisplayId = YAMFManager.activeWindowDisplay()
+        if (windowDisplayId == null || !YAMFManager.canReceiveKeys(windowDisplayId)) {
+            // No window can act on the press, but a keyboard kept up for one is still ours to
+            // close: letting the press through would hand it to the app behind the window.
+            if (key.keyCode == KeyEvent.KEYCODE_BACK && ImeVisibilityBridge.keepsTabletKeyboard) {
+                consumedDown = true
+                return ImeVisibilityBridge.hideTabletKeyboard()
+            }
             log(TAG, "nav ${key.keyCode} on display $displayId ignored: no window ready for keys")
             return false
         }
-        log(TAG, "nav ${key.keyCode} on display $displayId -> window ${window.displayId}")
+        log(TAG, "nav ${key.keyCode} on display $displayId -> window $windowDisplayId")
         consumedDown = true
         // The press is already claimed, so a failing action must not let it fall through to the
         // display behind the window (and must not skip the matching release).
@@ -90,17 +96,14 @@ object NavKeyRouter {
                 // reach: the first press closes it, the next one leaves the app.
                 KeyEvent.KEYCODE_BACK ->
                     if (!ImeVisibilityBridge.hideTabletKeyboard()) {
-                        window.forwardKey(KeyEvent.KEYCODE_BACK)
+                        YAMFManager.forwardKeyToDisplay(windowDisplayId, KeyEvent.KEYCODE_BACK)
                     }
-                KeyEvent.KEYCODE_HOME -> {
-                    window.navHome()
-                    YAMFManager.clearActiveWindow()
-                }
+                KeyEvent.KEYCODE_HOME -> YAMFManager.notifyHomePressed(windowDisplayId)
 
                 KeyEvent.KEYCODE_APP_SWITCH -> YAMFManager.openAppList()
             }
         }.onFailure {
-            log(TAG, "cannot act on nav ${key.keyCode} for window ${window.displayId}", it)
+            log(TAG, "cannot act on nav ${key.keyCode} for window $windowDisplayId", it)
         }
         return true
     }
@@ -117,8 +120,13 @@ object NavKeyRouter {
      * @return true when the press was handled and the system must not navigate back itself.
      */
     fun onBackPressed(): Boolean {
-        val window = YAMFManager.windowForBackPress() ?: return false
-        log(TAG, "taskbar back goes to window ${window.displayId}")
+        val windowDisplayId = YAMFManager.windowForBackPress()
+        if (windowDisplayId == null) {
+            // The window cannot act on the press any more, but the keyboard it kept up is drawn on
+            // the tablet and would otherwise stay there while the app behind navigates back.
+            return ImeVisibilityBridge.keepsTabletKeyboard && ImeVisibilityBridge.hideTabletKeyboard()
+        }
+        log(TAG, "taskbar back goes to window $windowDisplayId")
         // The press is already claimed, so a key the taskbar presses itself once this call is
         // claimed is the same press and must not navigate a second time.
         swallowBackUntil = SystemClock.uptimeMillis() + BACK_KEY_SWALLOW_MS
@@ -126,8 +134,9 @@ object NavKeyRouter {
         // The taskbar's own back handling is still running while this call is made and a key
         // injected into it is dropped, so the window is told just after.
         mainHandler.postDelayed({
-            runCatching { window.forwardKey(KeyEvent.KEYCODE_BACK) }
-                .onFailure { log(TAG, "cannot navigate back in window ${window.displayId}", it) }
+            runCatching {
+                YAMFManager.forwardKeyToDisplay(windowDisplayId, KeyEvent.KEYCODE_BACK)
+            }.onFailure { log(TAG, "cannot navigate back in window $windowDisplayId", it) }
         }, BACK_KEY_DELAY_MS)
         return true
     }

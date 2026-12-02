@@ -125,25 +125,24 @@ fun SettingScreen(
                     )
                 }
 
-                // Animation Speed
-                var animSpeed by remember(config.animationSpeed) { mutableFloatStateOf(config.animationSpeed) }
+                // Window border width
+                var borderWidth by remember(config.windowBorderWidth) { mutableIntStateOf(config.windowBorderWidth) }
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(stringResource(R.string.animation_speed))
-                        Text(if (animSpeed == 0f) stringResource(R.string.disabled) else "${animSpeed.toInt()} ms")
+                        Text(stringResource(R.string.window_border_width))
+                        Text(if (borderWidth == 0) stringResource(R.string.disabled) else "$borderWidth dp")
                     }
                     Slider(
-                        value = animSpeed,
-                        onValueChange = { animSpeed = (it / 50f).toInt() * 50f },
+                        value = borderWidth.toFloat(),
+                        onValueChange = { borderWidth = it.toInt() },
                         onValueChangeFinished = {
-                            config.animationSpeed = animSpeed
+                            config.windowBorderWidth = borderWidth
                             onConfigChange(config)
                         },
-                        valueRange = 0f..2000f,
-                        steps = 39
+                        valueRange = 0f..20f
                     )
                 }
 

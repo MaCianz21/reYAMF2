@@ -9,18 +9,18 @@ import android.content.pm.PackageManager
 import android.content.pm.PackageManagerHidden
 import android.os.Binder
 import android.os.UserHandle
-import com.github.kyuubiran.ezxhelper.utils.argTypes
-import com.github.kyuubiran.ezxhelper.utils.args
-import com.github.kyuubiran.ezxhelper.utils.invokeMethod
-import com.github.kyuubiran.ezxhelper.utils.newInstance
+import com.mja.reyamf.common.HookPlatform
+import com.mja.reyamf.common.reflect.argTypes
+import com.mja.reyamf.common.reflect.args
+import com.mja.reyamf.common.reflect.getObject
+import com.mja.reyamf.common.reflect.getObjectAs
+import com.mja.reyamf.common.reflect.invokeMethod
+import com.mja.reyamf.common.reflect.newInstance
 import com.mja.reyamf.common.runMain
 import com.mja.reyamf.xposed.services.YAMFManager
 import com.mja.reyamf.xposed.utils.Instances
 import com.mja.reyamf.xposed.utils.getActivityInfoCompat
 import com.mja.reyamf.xposed.utils.log
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
 
 /**
  * Intercepts activity launches BEFORE they execute and redirects them to an active
@@ -31,9 +31,12 @@ import de.robv.android.xposed.XposedHelpers
  *   • Inspects mRequest BEFORE execution (note: afterHookedMethod cannot be used reliably
  *     because ActivityStarter.finally { onExecutionComplete() } resets mRequest to nulls).
  *   • When the target package matches an active reYAMF virtual display and isn't already
- *     targeting that display, ABORTS/KILLS the original launch (`param.result = START_ABORTED`)
+ *     targeting that display, ABORTS/KILLS the original launch (`START_ABORTED`)
  *     and relaunches the cloned Intent directly targeting `launchDisplayId = targetDisplayId`.
  *   • Uses a ThreadLocal [relaunching] flag so our synchronous relaunch passes through untouched.
+ *
+ * The hook registration itself belongs to the flavour: [install] takes the before-hook
+ * implementation the entry point installed in [HookPlatform].
  */
 object ActivityStarterHook {
     private const val TAG = "reYAMF_IntentRedirect"
@@ -57,25 +60,25 @@ object ActivityStarterHook {
      */
     private val relaunching = ThreadLocal<Boolean>()
 
-    fun install(classLoader: ClassLoader) {
+    fun install(hooker: HookPlatform.BeforeHooker, classLoader: ClassLoader) {
         log(TAG, "Installing ActivityStarterHook (START_ABORTED=$startAbortedCode)")
 
         // Preferred: ActivityStarter.execute() — covers every launch path
         val installedStarter = runCatching {
-            val starterClass = XposedHelpers.findClass(
-                "com.android.server.wm.ActivityStarter", classLoader
+            val starterClass = Class.forName(
+                "com.android.server.wm.ActivityStarter", false, classLoader
             )
             val executeMethod = starterClass.declaredMethods.firstOrNull { m ->
                 m.name == "execute" && m.parameterTypes.isEmpty()
             }
             if (executeMethod != null) {
-                XposedBridge.hookMethod(executeMethod, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        runCatching { onExecuteBefore(param) }.onFailure {
-                            log(TAG, "hook error in onExecuteBefore: ${it.message}", it)
-                        }
+                executeMethod.isAccessible = true
+                hooker.hookBefore(executeMethod) { thisObject, _ ->
+                    runCatching { onExecuteBefore(thisObject) }.getOrElse {
+                        log(TAG, "hook error in onExecuteBefore: ${it.message}", it)
+                        HookPlatform.HookResult.Continue
                     }
-                })
+                }
                 log(TAG, "Hooked ActivityStarter.execute() [before]")
                 true
             } else {
@@ -88,21 +91,21 @@ object ActivityStarterHook {
 
         // Fallback: hook startActivityAsUser on ATMS
         runCatching {
-            val atmsClass = XposedHelpers.findClass(
-                "com.android.server.wm.ActivityTaskManagerService", classLoader
+            val atmsClass = Class.forName(
+                "com.android.server.wm.ActivityTaskManagerService", false, classLoader
             )
             val method = atmsClass.declaredMethods.firstOrNull { m ->
                 m.name == "startActivityAsUser" &&
                         m.parameterTypes.any { it == Intent::class.java }
             }
             if (method != null) {
-                XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        runCatching { onStartActivityAsUserBefore(param) }.onFailure {
-                            log(TAG, "fallback hook error: ${it.message}", it)
-                        }
+                method.isAccessible = true
+                hooker.hookBefore(method) { _, args ->
+                    runCatching { onStartActivityAsUserBefore(args) }.getOrElse {
+                        log(TAG, "fallback hook error: ${it.message}", it)
+                        HookPlatform.HookResult.Continue
                     }
-                })
+                }
                 log(TAG, "Hooked ATMS.startActivityAsUser() [before, fallback]")
             } else {
                 log(TAG, "No suitable ATMS.startActivityAsUser overload found")
@@ -116,38 +119,36 @@ object ActivityStarterHook {
     // Before-hook for ActivityStarter.execute()
     // -------------------------------------------------------------------------
 
-    private fun onExecuteBefore(param: XC_MethodHook.MethodHookParam) {
-        if (!YAMFManager.isReady) return
+    private fun onExecuteBefore(starter: Any?): HookPlatform.HookResult {
+        if (!YAMFManager.isReady) return HookPlatform.HookResult.Continue
+        starter ?: return HookPlatform.HookResult.Continue
 
-        val starter = param.thisObject ?: return
-        val request = runCatching {
-            XposedHelpers.getObjectField(starter, "mRequest")
-        }.getOrNull() ?: return
+        val request = runCatching { starter.getObject("mRequest") }.getOrNull()
+            ?: return HookPlatform.HookResult.Continue
 
         val intent = runCatching {
-            XposedHelpers.getObjectField(request, "intent") as? Intent
-        }.getOrNull() ?: return
+            request.getObject("intent") as? Intent
+        }.getOrNull() ?: return HookPlatform.HookResult.Continue
 
         val callingPackage = runCatching {
-            XposedHelpers.getObjectField(request, "callingPackage") as? String
+            request.getObject("callingPackage") as? String
         }.getOrNull()
 
         val userId = runCatching {
-            XposedHelpers.getIntField(request, "userId")
+            request.getObjectAs<Int>("userId")
         }.getOrDefault(0)
 
         val requestActivityInfo = runCatching {
-            XposedHelpers.getObjectField(request, "activityInfo") as? ActivityInfo
+            request.getObject("activityInfo") as? ActivityInfo
         }.getOrNull()
 
         val safeOptions = runCatching {
-            XposedHelpers.getObjectField(request, "activityOptions")
+            request.getObject("activityOptions")
         }.getOrNull()
 
         val existingLaunchDisplayId = extractLaunchDisplayId(safeOptions)
 
-        handleLaunch(
-            param = param,
+        return handleLaunch(
             intent = intent,
             callingPackage = callingPackage,
             userId = userId,
@@ -161,12 +162,12 @@ object ActivityStarterHook {
     // Before-hook for ATMS.startActivityAsUser() fallback
     // -------------------------------------------------------------------------
 
-    private fun onStartActivityAsUserBefore(param: XC_MethodHook.MethodHookParam) {
-        if (!YAMFManager.isReady) return
-        val intent = param.args.firstOrNull { it is Intent } as? Intent ?: return
-        val callingPackage = param.args.getOrNull(1) as? String
-        handleLaunch(
-            param = param,
+    private fun onStartActivityAsUserBefore(args: Array<Any?>): HookPlatform.HookResult {
+        if (!YAMFManager.isReady) return HookPlatform.HookResult.Continue
+        val intent = args.firstOrNull { it is Intent } as? Intent
+            ?: return HookPlatform.HookResult.Continue
+        val callingPackage = args.getOrNull(1) as? String
+        return handleLaunch(
             intent = intent,
             callingPackage = callingPackage,
             userId = 0,
@@ -181,24 +182,23 @@ object ActivityStarterHook {
     // -------------------------------------------------------------------------
 
     private fun handleLaunch(
-        param: XC_MethodHook.MethodHookParam,
         intent: Intent,
         callingPackage: String?,
         userId: Int,
         requestActivityInfo: ActivityInfo?,
         existingLaunchDisplayId: Int?,
         sourceTag: String
-    ) {
+    ): HookPlatform.HookResult {
         val activeSessions = YAMFManager.hasActiveSessions()
 
         if (relaunching.get() == true) {
             if (activeSessions) {
                 log(TAG, "[$sourceTag] RELAUNCH pass-through: intent=$intent launchDisplayId=$existingLaunchDisplayId")
             }
-            return
+            return HookPlatform.HookResult.Continue
         }
 
-        if (!activeSessions) return
+        if (!activeSessions) return HookPlatform.HookResult.Continue
 
         val (resolvedInfo, targetPackage, pkgSource) = resolveTarget(intent, userId, requestActivityInfo)
 
@@ -212,31 +212,30 @@ object ActivityStarterHook {
 
         if (!YAMFManager.config.redirectIntentToFreeform) {
             log(TAG, "Skip: redirectIntentToFreeform is disabled")
-            return
+            return HookPlatform.HookResult.Continue
         }
 
         if (targetPackage == null) {
             log(TAG, "Skip: targetPackage resolved to null for intent=$intent")
-            return
+            return HookPlatform.HookResult.Continue
         }
 
         if (targetPackage == "com.mja.reyamf") {
-            return
+            return HookPlatform.HookResult.Continue
         }
 
         val targetDisplayId = YAMFManager.findDisplayIdForPackage(targetPackage)
         if (targetDisplayId == null) {
             log(TAG, "No match: $targetPackage is not active in any reYAMF window")
-            return
+            return HookPlatform.HookResult.Continue
         }
 
         if (existingLaunchDisplayId == targetDisplayId) {
             log(TAG, "Skip: $targetPackage is already targeting display $targetDisplayId")
-            return
+            return HookPlatform.HookResult.Continue
         }
 
         // Kill the original launch on display 0 / caller stack
-        param.result = startAbortedCode
         log(
             TAG,
             "KILLED original intent ($sourceTag) for $targetPackage with START_ABORTED=$startAbortedCode; " +
@@ -289,6 +288,8 @@ object ActivityStarterHook {
             Binder.restoreCallingIdentity(token)
             relaunching.set(false)
         }
+
+        return HookPlatform.HookResult.Replace(startAbortedCode)
     }
 
     private fun resolveTarget(
@@ -336,9 +337,9 @@ object ActivityStarterHook {
     private fun extractLaunchDisplayId(safeOptions: Any?): Int? {
         if (safeOptions == null) return null
         return runCatching {
-            val orig = XposedHelpers.getObjectField(safeOptions, "mOriginalOptions") as? ActivityOptions
+            val orig = safeOptions.getObject("mOriginalOptions") as? ActivityOptions
             if (orig != null) return@runCatching orig.launchDisplayId
-            val caller = XposedHelpers.getObjectField(safeOptions, "mCallerOptions") as? ActivityOptions
+            val caller = safeOptions.getObject("mCallerOptions") as? ActivityOptions
             caller?.launchDisplayId
         }.getOrNull()
     }

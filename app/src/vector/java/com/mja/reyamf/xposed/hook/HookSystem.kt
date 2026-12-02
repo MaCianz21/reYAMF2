@@ -5,6 +5,7 @@ import android.content.pm.IPackageManager
 import android.os.IBinder
 import android.util.Log
 import android.view.InputEvent
+import com.mja.reyamf.common.HookPlatform
 import com.mja.reyamf.common.reflect.findMethod
 import com.mja.reyamf.common.reflect.getObjectAs
 import com.mja.reyamf.common.reflect.loadClass
@@ -20,6 +21,7 @@ import io.github.kyuubiran.ezxhelper.xposed.dsl.HookFactory.`-Static`.hook
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Executable
+import java.lang.reflect.Method
 import kotlin.concurrent.thread
 
 /**
@@ -35,6 +37,8 @@ object HookSystem {
         log(TAG, "xposed init")
         log(TAG, "buildtype: ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) ${BuildConfig.BUILD_TYPE}")
         Initiator.init(classLoader)
+        HookPlatform.beforeHooker = VectorBeforeHooker(module)
+        ActivityStarterHook.install(VectorBeforeHooker(module), classLoader)
 
         hookPackageService(module, classLoader)
         hookActivityManagerReady(module, classLoader)
@@ -334,6 +338,24 @@ object HookSystem {
             }
             Log.i(TAG, "hooked ImeInsetsSourceProvider.invokeOnImeRequestedChangedListener")
         }.onFailure { Log.e(TAG, "cannot hook ImeInsetsSourceProvider", it) }
+    }
+
+    /** libxposed's before-hook, behind the flavour-neutral seam. */
+    private class VectorBeforeHooker(private val module: XposedModule) : HookPlatform.BeforeHooker {
+        override fun hookBefore(
+            method: Method,
+            block: (thisObject: Any?, args: Array<Any?>) -> HookPlatform.HookResult
+        ) {
+            deoptimize(module, method)
+            method.createHook {
+                before { param ->
+                    when (val result = block(param.thisObject, param.args)) {
+                        is HookPlatform.HookResult.Replace -> param.result = result.value
+                        HookPlatform.HookResult.Continue -> Unit
+                    }
+                }
+            }
+        }
     }
 
     private fun deoptimize(module: XposedModule, executable: Executable) {

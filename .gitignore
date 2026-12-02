@@ -13,3 +13,7 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# signing material
+keystore.properties
+*.jks

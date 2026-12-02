@@ -15,14 +15,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +41,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,23 +52,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.mja.reyamf.R
 
+/**
+ * The floating window.
+ *
+ * The three-dot control sits in a notch cut into the window's top edge, as before the move to
+ * Compose: tapping it opens the action bubble, dragging it moves the window. The outline is drawn
+ * from `Config.windowBorderWidth`, so the user's border thickness is kept.
+ */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AppWindowScreen(
@@ -77,12 +82,12 @@ fun AppWindowScreen(
     isMini: Boolean,
     isSuperShown: Boolean,
     isClosing: Boolean,
-    blurBitmap: Bitmap?,
     taskIcon: Bitmap?,
     windowWidthDp: Dp,
     windowHeightDp: Dp,
     cornerRadiusDp: Dp,
-    orientation: Int, // 0 = Portrait, 1 = Landscape
+    borderWidthDp: Dp,
+    orientation: Int, // kept for the call sites; the window is drawn the same way in both
     onExpand: () -> Unit,
     onMiniRestore: () -> Unit,
     onCloseSuper: () -> Unit,
@@ -150,11 +155,11 @@ fun AppWindowScreen(
                 Box(
                     modifier = Modifier
                         .border(
-                            width = 2.dp,
+                            width = borderWidthDp,
                             color = colorResource(R.color.transparentOutline),
-                            shape = RoundedCornerShape(cornerRadiusDp + 2.dp)
+                            shape = RoundedCornerShape(cornerRadiusDp + borderWidthDp)
                         )
-                        .padding(2.dp)
+                        .padding(borderWidthDp)
                         .size(42.dp)
                         .clip(RoundedCornerShape(cornerRadiusDp))
                         .background(MaterialTheme.colorScheme.surface)
@@ -180,31 +185,51 @@ fun AppWindowScreen(
                     }
                 }
             } else {
-                // Normal or Mini state: Window Card container
+                // Normal or Mini state: notch, then the window card
                 Box(contentAlignment = Alignment.BottomEnd) {
                     Box(
                         modifier = Modifier
                             .border(
-                                width = 2.dp,
+                                width = borderWidthDp,
                                 color = colorResource(R.color.transparentOutline),
-                                shape = RoundedCornerShape(cornerRadiusDp + 2.dp)
+                                shape = RoundedCornerShape(cornerRadiusDp + borderWidthDp)
                             )
-                            .padding(2.dp)
+                            .padding(borderWidthDp)
                             // Mini window: entire surface is a drag/tap handle
                             .then(
                                 if (isMini) Modifier.pointerInteropFilter { event -> onSuperTouch(event) }
                                 else Modifier
                             )
                     ) {
-                        Card(
-                            shape = RoundedCornerShape(cornerRadiusDp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                        ) {
-                        if (orientation == 0) {
-                            // Portrait: Display on top, bottom bar below
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (!isMini) {
+                                // The band that hosts the notch is painted solid black, so it reads
+                                // as part of the frame instead of a see-through strip. The whole
+                                // band is the handle: a tap anywhere on it opens the bubble and a
+                                // drag moves the window, not just the 84 dp of the notch itself.
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(26.dp)
+                                        .background(
+                                            color = Color.Black,
+                                            shape = RoundedCornerShape(
+                                                topStart = cornerRadiusDp,
+                                                topEnd = cornerRadiusDp
+                                            )
+                                        )
+                                        .pointerInteropFilter { event -> onSuperTouch(event) },
+                                    contentAlignment = Alignment.TopCenter
+                                ) {
+                                    NotchHandle(onSuperTouch)
+                                }
+                            }
+                            Card(
+                                shape = RoundedCornerShape(cornerRadiusDp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surface
+                                ),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                             ) {
                                 DisplayContainer(
                                     surfaceView = surfaceView,
@@ -212,7 +237,6 @@ fun AppWindowScreen(
                                     heightDp = currentHeight,
                                     isMini = isMini,
                                     isSuperShown = isSuperShown,
-                                    blurBitmap = blurBitmap,
                                     cornerRadiusDp = cornerRadiusDp,
                                     onCloseSuper = onCloseSuper,
                                     onMinimize = onMinimize,
@@ -220,70 +244,7 @@ fun AppWindowScreen(
                                     onCollapse = onCollapse,
                                     onClose = onClose
                                 )
-
-                                // Bottom bar with three-dot drag handle (normal mode only)
-                                if (!isMini) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(currentWidth)
-                                            .height(25.dp)
-                                            .background(MaterialTheme.colorScheme.surface)
-                                            .pointerInteropFilter { event ->
-                                                onSuperTouch(event)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.three_dot_horiz),
-                                            contentDescription = "Window controls",
-                                            modifier = Modifier.size(28.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
                             }
-                        } else {
-                            // Landscape: Display on left, side bar on right
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                DisplayContainer(
-                                    surfaceView = surfaceView,
-                                    widthDp = currentWidth,
-                                    heightDp = currentHeight,
-                                    isMini = isMini,
-                                    isSuperShown = isSuperShown,
-                                    blurBitmap = blurBitmap,
-                                    cornerRadiusDp = cornerRadiusDp,
-                                    onCloseSuper = onCloseSuper,
-                                    onMinimize = onMinimize,
-                                    onFullscreen = onFullscreen,
-                                    onCollapse = onCollapse,
-                                    onClose = onClose
-                                )
-
-                                // Side bar with three-dot drag handle (normal mode only)
-                                if (!isMini) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(25.dp)
-                                            .height(currentHeight)
-                                            .background(MaterialTheme.colorScheme.surface)
-                                            .pointerInteropFilter { event ->
-                                                onSuperTouch(event)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.three_dot_horiz),
-                                            contentDescription = "Window controls",
-                                            modifier = Modifier.size(28.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
                         }
                     }
 
@@ -327,6 +288,35 @@ fun AppWindowScreen(
     }
 }
 
+/**
+ * The three-dot control, in a tab cut into the window's top edge.
+ *
+ * It is the move handle and the action-bubble trigger, exactly like the notch of the View-based
+ * window: a tap opens the bubble, a drag moves the window.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun NotchHandle(onSuperTouch: (MotionEvent) -> Boolean) {
+    Box(
+        modifier = Modifier
+            .width(84.dp)
+            .height(26.dp)
+            .background(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(bottomStart = 19.dp, bottomEnd = 19.dp)
+            )
+            .pointerInteropFilter { event -> onSuperTouch(event) },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.three_dot_horiz),
+            contentDescription = stringResource(R.string.window_controls),
+            modifier = Modifier.size(28.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
 @Composable
 private fun DisplayContainer(
     surfaceView: View,
@@ -334,7 +324,6 @@ private fun DisplayContainer(
     heightDp: Dp,
     isMini: Boolean,
     isSuperShown: Boolean,
-    blurBitmap: Bitmap?,
     cornerRadiusDp: Dp,
     onCloseSuper: () -> Unit,
     onMinimize: () -> Unit,
@@ -355,77 +344,56 @@ private fun DisplayContainer(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Super Menu Overlay
-        AnimatedVisibility(
-            visible = isSuperShown,
-            enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.9f),
-            exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.9f)
-        ) {
-            SuperMenuOverlay(
-                blurBitmap = blurBitmap,
-                onCloseSuper = onCloseSuper,
-                onMinimize = onMinimize,
-                onFullscreen = onFullscreen,
-                onCollapse = onCollapse,
-                onClose = onClose
-            )
+        // Action bubble. It is part of the window's own Compose tree, so raising the window can
+        // never leave it behind the window the way a separate overlay could.
+        Box(modifier = Modifier.zIndex(1f)) {
+            AnimatedVisibility(
+                visible = isSuperShown,
+                enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.9f),
+                exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.9f)
+            ) {
+                SuperMenuOverlay(
+                    onCloseSuper = onCloseSuper,
+                    onMinimize = onMinimize,
+                    onFullscreen = onFullscreen,
+                    onCollapse = onCollapse,
+                    onClose = onClose
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun SuperMenuOverlay(
-    blurBitmap: Bitmap?,
     onCloseSuper: () -> Unit,
     onMinimize: () -> Unit,
     onFullscreen: () -> Unit,
     onCollapse: () -> Unit,
     onClose: () -> Unit
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (blurBitmap != null) {
-            Image(
-                bitmap = remember(blurBitmap) { blurBitmap.asImageBitmap() },
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(25.dp)
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.75f))
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface)
-            )
-        }
-
-        // Top-right close button
-        IconButton(
-            onClick = onCloseSuper,
+    // A touch outside the pill closes it. The window itself is left as it is: the controls float
+    // over the app the way One UI's window buttons do, instead of dimming the whole window.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { onCloseSuper() } }
+    ) {
+        // The floating pill: the four controls in a rounded bar just under the window's top edge.
+        Surface(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(16.dp)
+                .align(Alignment.TopCenter)
+                .padding(top = 22.dp)
+                .zIndex(1f),
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 0.dp,
+            shadowElevation = 8.dp
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_close_24),
-                contentDescription = stringResource(R.string.close_desc),
-                tint = MaterialTheme.colorScheme.onSurface
-            )
-        }
-
-        // 2x2 grid of actions
-        Column(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(24.dp)
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
+            Row(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 SuperMenuActionButton(
                     iconRes = R.drawable.ic_minimize,
                     label = stringResource(R.string.minimize),
@@ -436,8 +404,6 @@ private fun SuperMenuOverlay(
                     label = stringResource(R.string.fullscreen),
                     onClick = onFullscreen
                 )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
                 SuperMenuActionButton(
                     iconRes = R.drawable.ic_collapse,
                     label = stringResource(R.string.collapse),
@@ -459,24 +425,15 @@ private fun SuperMenuActionButton(
     label: String,
     onClick: () -> Unit
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(8.dp)
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(40.dp)
     ) {
         Icon(
             painter = painterResource(id = iconRes),
             contentDescription = label,
-            modifier = Modifier.size(36.dp),
-            tint = MaterialTheme.colorScheme.onSurface
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface
+            modifier = Modifier.size(22.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

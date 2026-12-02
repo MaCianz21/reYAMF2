@@ -34,13 +34,9 @@ data class Config(
     var enableSidebar: Boolean = true,
     var sidebarTransparency: Int = 80,
     var windowRoundedCorner: Int = 20,
+    /** Thickness of the window's outline, in dp; 0 draws no outline. */
+    var windowBorderWidth: Int = 7,
     var sidebarPosition: Boolean = false,
-    /*
-     * animationSpeed: duration in milliseconds for window animations.
-     * 0   = disabled (instant, no animation)
-     * 1–2000 = animation duration in ms (default: 300ms)
-     */
-    var animationSpeed: Float = 300f,
     /**
      * When true, intents targeting an app that is already open in a reYAMF freeform window
      * will be redirected to that window instead of launching on the main display.

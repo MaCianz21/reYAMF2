@@ -122,18 +122,8 @@
             </intent-filter>
         </receiver>
 
-        <meta-data
-            android:name="xposedmodule"
-            android:value="true" />
-        <meta-data
-            android:name="xposeddescription"
-            android:value="@string/xposeddescription" />
-        <meta-data
-            android:name="xposedminversion"
-            android:value="93" />
-        <meta-data
-            android:name="xposedscope"
-            android:resource="@array/xposed_scope" />
+        <!-- The legacy flavour declares the classic Xposed metadata in its own manifest;
+             the vector flavour registers through META-INF/xposed. -->
     </application>
 
 </manifest>

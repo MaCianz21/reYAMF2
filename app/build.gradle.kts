@@ -3,6 +3,8 @@ plugins {
     alias(libs.plugins.rikka.tools.refine)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hiltAndroid)
+    alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.parcelize)
 }
 
 // Gradle 9 removed Project.exec, so the git metadata is read through providers.exec.
@@ -18,7 +20,7 @@ val isDirty: Boolean = providers.exec {
 
 android {
     val buildTime = System.currentTimeMillis()
-    val baseVersionName = "1.1.8"
+    val baseVersionName = "1.1.9-beta5"
     namespace = "com.mja.reyamf"
     compileSdk = 37
 
@@ -26,7 +28,7 @@ android {
         applicationId = "com.mja.reyamf"
         minSdk = 33
         targetSdk = 36
-        versionCode = 70
+        versionCode = 75
         versionName = baseVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -82,7 +84,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures {
-        viewBinding = true
+        compose = true
         aidl = true
         buildConfig = true
     }
@@ -104,6 +106,14 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     implementation(libs.androidx.preference.ktx)
+
+    // Compose UI, shared by the manager app and the floating window.
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.activity.compose)
 
     compileOnly(project(":android-stub"))
     compileOnly(libs.rikka.hidden.stub)
@@ -146,9 +156,6 @@ dependencies {
 
     //glide
     implementation(libs.glide)
-
-    // byte buddy
-    implementation(libs.byte.buddy.android)
 
     //room
     implementation(libs.androidx.room.runtime)

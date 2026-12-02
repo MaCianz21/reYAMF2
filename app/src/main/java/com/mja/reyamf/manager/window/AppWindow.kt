@@ -94,7 +94,6 @@ class AppWindow(
     private var isCollapsed by mutableStateOf(false)
     private var isSuperShown by mutableStateOf(false)
     private var isClosing by mutableStateOf(false)
-    private var blurBitmap by mutableStateOf<Bitmap?>(null)
     private var taskIcon by mutableStateOf<Bitmap?>(null)
     private var windowWidthDp by mutableStateOf(config.defaultWindowWidth.dp)
     private var windowHeightDp by mutableStateOf(config.defaultWindowHeight.dp)
@@ -256,11 +255,11 @@ class AppWindow(
                         isMini = isMini,
                         isSuperShown = isSuperShown,
                         isClosing = isClosing,
-                        blurBitmap = blurBitmap,
                         taskIcon = taskIcon,
                         windowWidthDp = previewWidthDp,
                         windowHeightDp = previewHeightDp,
                         cornerRadiusDp = config.windowRoundedCorner.dp,
+                        borderWidthDp = config.windowBorderWidth.dp,
                         orientation = orientation,
                         onExpand = {
                             isCollapsed = false
@@ -332,6 +331,7 @@ class AppWindow(
 
         params.width = computeTargetWindowWidthPx()
         windowManager.addView(composeView, params)
+        runCatching { YAMFManagerProxy.setWindowInteractive(displayId, true) }
         SidebarService.bringToFront()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -361,18 +361,11 @@ class AppWindow(
     }
 
     private fun showSuperLayout() {
-        if (surfaceView is TextureView) {
-            val bmp = (surfaceView as TextureView).bitmap
-            blurBitmap = bmp
-        } else {
-            blurBitmap = null
-        }
         isSuperShown = true
     }
 
     private fun hideSuperLayout(onEnd: (() -> Unit)? = null) {
         isSuperShown = false
-        blurBitmap = null
         onEnd?.invoke()
     }
 
@@ -429,13 +422,61 @@ class AppWindow(
         sizeAnimationJob = null
         superClickJob?.cancel()
         superClickJob = null
-        if (config.animationSpeed <= 0f) {
+        isClosing = true
+        CoroutineScope(Dispatchers.Main).launch {
+            delay(200)
             onDestroy()
-        } else {
-            isClosing = true
-            CoroutineScope(Dispatchers.Main).launch {
-                delay(200)
-                onDestroy()
+        }
+    }
+
+    /**
+     * The window's home action: the app steps aside down to its icon. The system_server side asks
+     * for this when the taskbar's home button is pressed while the window is in use.
+     */
+    fun navHome() {
+        if (isDestroyed) return
+        hideSuperLayout()
+        if (!isMini && !isCollapsed) {
+            isCollapsed = true
+            leftBackGesture.visibility = View.GONE
+            rightBackGesture.visibility = View.GONE
+            updateWindowLayoutSize()
+        }
+    }
+
+    private var yBeforeKeyboard = Int.MIN_VALUE
+
+    /**
+     * Keeps the window out of the kept tablet keyboard's way.
+     *
+     * The keyboard is drawn on the tablet's display while the app runs on the window's, so its
+     * insets never reach this window. The system_server side reports where its top is, and the
+     * window is moved up just enough to stay above it; the original position is restored when it
+     * goes away.
+     */
+    fun onTabletKeyboardChanged(shown: Boolean, keyboardTop: Int) {
+        if (isDestroyed || !::composeView.isInitialized) return
+        composeView.post {
+            if (isDestroyed) return@post
+            if (!shown || keyboardTop <= 0 || isMini || isCollapsed) {
+                if (yBeforeKeyboard != Int.MIN_VALUE) {
+                    params.y = yBeforeKeyboard
+                    yBeforeKeyboard = Int.MIN_VALUE
+                    runCatching { windowManager.updateViewLayout(composeView, params) }
+                }
+                return@post
+            }
+            if (yBeforeKeyboard == Int.MIN_VALUE) yBeforeKeyboard = params.y
+            val screenHeight = context.resources.displayMetrics.heightPixels
+            val bottom = if (orientation == 0) {
+                screenHeight / 2 + composeView.height / 2 + params.y
+            } else {
+                params.y + composeView.height
+            }
+            val overlap = bottom - keyboardTop
+            if (overlap > 0) {
+                params.y -= overlap
+                runCatching { windowManager.updateViewLayout(composeView, params) }
             }
         }
     }
@@ -474,14 +515,18 @@ class AppWindow(
         return when {
             isCollapsed || isMini -> WindowManager.LayoutParams.WRAP_CONTENT
             else -> {
-                val extraSideBarDp = if (orientation == 1) 25f else 0f
-                (previewWidthDp.value + extraSideBarDp + 4f).dpToPx().toInt()
+                // The outline is drawn inside the window, on both sides of the app content.
+                (previewWidthDp.value + 2f * config.windowBorderWidth).dpToPx().toInt()
             }
         }
     }
 
     private fun updateWindowLayoutSize() {
         if (!::composeView.isInitialized || isDestroyed) return
+        // The navigation keys and the kept keyboard only act on a window with an app on screen.
+        runCatching {
+            YAMFManagerProxy.setWindowInteractive(displayId, !isMini && !isCollapsed)
+        }
         val targetWidth = computeTargetWindowWidthPx()
         if (params.width != targetWidth) {
             params.width = targetWidth
@@ -656,6 +701,12 @@ class AppWindow(
 
     inner class SurfaceOnTouchListener : View.OnTouchListener {
         override fun onTouch(v: View, event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                // The system side needs to know a tap landed on the app: the taskbar's back press
+                // belongs to this window again, and the tablet keyboard can be closed when the tap
+                // left the editable field (the app's own display never reports that).
+                YAMFManagerProxy.notifyWindowTapped(displayId)
+            }
             if (isMini) {
                 handleSuperBarTouch(event)
                 moveToTopIfNeed(event)
@@ -710,6 +761,8 @@ class AppWindow(
     private fun handleSuperBarTouch(event: MotionEvent) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // Dragging or tapping the bar is use of the window as well.
+                YAMFManagerProxy.notifyWindowUsed(displayId)
                 xAnimation?.cancel()
                 yAnimation?.cancel()
                 dragStartX = params.x

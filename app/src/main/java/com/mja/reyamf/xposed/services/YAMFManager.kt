@@ -2,7 +2,6 @@ package com.mja.reyamf.xposed.services
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
-import android.app.AndroidAppHelper
 import android.app.ITaskStackListenerProxy
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -32,14 +31,15 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManagerHidden
-import com.github.kyuubiran.ezxhelper.utils.argTypes
-import com.github.kyuubiran.ezxhelper.utils.args
-import com.github.kyuubiran.ezxhelper.utils.getObject
-import com.github.kyuubiran.ezxhelper.utils.getObjectAs
-import com.github.kyuubiran.ezxhelper.utils.invokeMethod
-import com.github.kyuubiran.ezxhelper.utils.invokeMethodAs
 import com.mja.reyamf.BuildConfig
+import com.mja.reyamf.common.HookPlatform
 import com.mja.reyamf.common.gson
+import com.mja.reyamf.common.reflect.argTypes
+import com.mja.reyamf.common.reflect.args
+import com.mja.reyamf.common.reflect.getObject
+import com.mja.reyamf.common.reflect.getObjectAs
+import com.mja.reyamf.common.reflect.invokeMethod
+import com.mja.reyamf.common.reflect.invokeMethodAs
 import com.mja.reyamf.common.model.AppInfo
 import com.mja.reyamf.common.model.Config
 import com.mja.reyamf.common.model.StartCmd
@@ -49,7 +49,7 @@ import com.mja.reyamf.xposed.IAppListCallback
 import com.mja.reyamf.xposed.IOpenCountListener
 import com.mja.reyamf.xposed.IWindowClient
 import com.mja.reyamf.xposed.IYAMFManager
-import com.mja.reyamf.xposed.hook.HookLauncher
+import com.mja.reyamf.xposed.hook.LauncherHooksConfig
 import com.mja.reyamf.xposed.utils.Instances
 import com.mja.reyamf.xposed.utils.Instances.systemContext
 import com.mja.reyamf.xposed.utils.RunMainThreadQueue
@@ -59,7 +59,6 @@ import com.mja.reyamf.xposed.utils.getTopRootTask
 import com.mja.reyamf.xposed.utils.log
 import com.mja.reyamf.xposed.utils.registerReceiver
 import com.mja.reyamf.xposed.utils.startAuto
-import de.robv.android.xposed.XposedHelpers
 import rikka.hidden.compat.ActivityManagerApis
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -118,6 +117,16 @@ object YAMFManager : IYAMFManager.Stub() {
     /** Maps taskId → virtual displayId so onTaskRemoved(int taskId) can clean up dead sessions. */
     private val taskDisplayMap = ConcurrentHashMap<Int, Int>()
 
+    /** Display the navigation keys and the kept keyboard act on; -1 when there is none. */
+    private var activeDisplayId = -1
+    private val lastUseAt = ConcurrentHashMap<Int, Long>()
+
+    /** Displays whose window can take keys: cleared while it is minimised or collapsed. */
+    private val interactiveDisplays = ConcurrentHashMap.newKeySet<Int>()
+
+    /** How long after the user last touched a window the taskbar's back press still belongs to it. */
+    private const val BACK_PRESS_USE_MS = 20_000L
+
     lateinit var config: Config
     val isReady: Boolean
         get() = ::config.isInitialized
@@ -135,9 +144,7 @@ object YAMFManager : IYAMFManager.Stub() {
             currentToWindow()
         }
         systemContext.registerReceiver(ACTION_OPEN_APP_LIST) { _, _ ->
-            val componentName = ComponentName("com.mja.reyamf", "com.mja.reyamf.manager.applist.AppListWindow")
-            val intent = Intent().setComponent(componentName)
-            AndroidAppHelper.currentApplication().startService(intent)
+            openAppList()
         }
         systemContext.registerReceiver(ACTION_OPEN_APP) { _, intent ->
             val componentName = intent.getParcelableExtra<ComponentName>(EXTRA_COMPONENT_NAME)
@@ -146,12 +153,12 @@ object YAMFManager : IYAMFManager.Stub() {
             createWindow(StartCmd(componentName = componentName, userId = userId))
         }
         systemContext.registerReceiver(ACTION_GET_LAUNCHER_CONFIG) { _, intent ->
-            ActivityManagerApis.broadcastIntent(Intent(HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG).apply {
+            ActivityManagerApis.broadcastIntent(Intent(LauncherHooksConfig.ACTION_RECEIVE_LAUNCHER_CONFIG).apply {
                 log(TAG, "send config: ${config.hookLauncher}")
-                putExtra(HookLauncher.EXTRA_HOOK_RECENT, config.hookLauncher.hookRecents)
-                putExtra(HookLauncher.EXTRA_HOOK_TASKBAR, config.hookLauncher.hookTaskbar)
-                putExtra(HookLauncher.EXTRA_HOOK_POPUP, config.hookLauncher.hookPopup)
-                putExtra(HookLauncher.EXTRA_HOOK_TRANSIENT_TASKBAR, config.hookLauncher.hookTransientTaskbar)
+                putExtra(LauncherHooksConfig.EXTRA_HOOK_RECENT, config.hookLauncher.hookRecents)
+                putExtra(LauncherHooksConfig.EXTRA_HOOK_TASKBAR, config.hookLauncher.hookTaskbar)
+                putExtra(LauncherHooksConfig.EXTRA_HOOK_POPUP, config.hookLauncher.hookPopup)
+                putExtra(LauncherHooksConfig.EXTRA_HOOK_TRANSIENT_TASKBAR, config.hookLauncher.hookTransientTaskbar)
                 `package` = intent.getStringExtra("sender")
             }, 0)
         }
@@ -160,6 +167,8 @@ object YAMFManager : IYAMFManager.Stub() {
         config = runCatching {
             gson.fromJson(configFile.readText(), Config::class.java)
         }.getOrNull() ?: Config()
+        // Configs written before the border setting existed come back without it.
+        if (config.windowBorderWidth !in 0..40) config.windowBorderWidth = 7
         log(TAG, "config: $config")
         ensureSharedTaskStackListener()
     }
@@ -167,7 +176,7 @@ object YAMFManager : IYAMFManager.Stub() {
     private fun getTaskDisplayId(taskInfo: ActivityManager.RunningTaskInfo?): Int? {
         if (taskInfo == null) return null
         return runCatching {
-            XposedHelpers.getIntField(taskInfo, "displayId")
+            taskInfo.getObjectAs<Int>("displayId")
         }.getOrNull()
     }
 
@@ -241,9 +250,32 @@ object YAMFManager : IYAMFManager.Stub() {
     private fun addWindow(id: Int) {
         windowList.add(0, id)
         currentDisplayId = id
+        activeDisplayId = id
+        interactiveDisplays.add(id)
+        lastUseAt[id] = SystemClock.uptimeMillis()
         openWindowCount++
         notifyTopDisplayChanged(id)
+        notifyOpenCountChanged()
+    }
 
+    fun removeWindow(id: Int) {
+        val wasTrackedWindow = windowList.remove(id)
+        displayPackages.remove(id)
+        taskDisplayMap.entries.removeIf { it.value == id }
+        interactiveDisplays.remove(id)
+        lastUseAt.remove(id)
+        if (activeDisplayId == id) activeDisplayId = -1
+        currentDisplayId = if (windowList.isNotEmpty()) windowList[0] else 0
+        if (wasTrackedWindow && openWindowCount > 0) openWindowCount--
+        notifyTopDisplayChanged(currentDisplayId)
+        notifyOpenCountChanged()
+    }
+
+    /**
+     * Pushes the current window count to the manager app. Both creating and destroying a window
+     * change it, so the count shown in the manager goes back down when windows are closed.
+     */
+    private fun notifyOpenCountChanged() {
         val toRemove = mutableSetOf<IOpenCountListener>()
         iOpenCountListenerSet.forEach {
             runCatching {
@@ -253,14 +285,6 @@ object YAMFManager : IYAMFManager.Stub() {
             }
         }
         iOpenCountListenerSet.removeAll(toRemove)
-    }
-
-    fun removeWindow(id: Int) {
-        windowList.remove(id)
-        displayPackages.remove(id)
-        taskDisplayMap.entries.removeIf { it.value == id }
-        currentDisplayId = if (windowList.isNotEmpty()) windowList[0] else 0
-        notifyTopDisplayChanged(currentDisplayId)
     }
 
     fun hasActiveSessions(): Boolean = sessions.isNotEmpty()
@@ -310,7 +334,89 @@ object YAMFManager : IYAMFManager.Stub() {
         windowList.remove(id)
         windowList.add(0, id)
         currentDisplayId = id
+        onWindowUsed(id)
         notifyTopDisplayChanged(id)
+    }
+
+    /** True when [displayId] hosts one of the floating windows. */
+    fun hostsWindow(displayId: Int): Boolean = sessions.containsKey(displayId)
+
+    /** Remembers which window the navigation bar buttons must act on, and when it was used. */
+    fun onWindowUsed(displayId: Int) {
+        if (!hostsWindow(displayId)) return
+        activeDisplayId = displayId
+        lastUseAt[displayId] = SystemClock.uptimeMillis()
+    }
+
+    /** Follows input focus between displays, so the navigation keys reach the window in use. */
+    fun onDisplayFocusChanged(displayId: Int) {
+        currentDisplayId = displayId
+        if (hostsWindow(displayId)) activeDisplayId = displayId
+    }
+
+    /**
+     * The window the navigation bar buttons should act on, if any. Focus tracking can miss a
+     * transient change, so a lone open window is used as a fallback instead of handing the
+     * buttons to the app behind it.
+     */
+    fun activeWindowDisplay(): Int? {
+        sessions[activeDisplayId]?.let { return activeDisplayId }
+        return sessions.keys.singleOrNull()
+    }
+
+    /** Hands the navigation bar back to the system after the window stepped aside. */
+    fun clearActiveWindow() {
+        activeDisplayId = -1
+    }
+
+    /** The window a back press from the tablet's taskbar should navigate, if any. */
+    fun windowForBackPress(): Int? {
+        val displayId = activeWindowDisplay() ?: return null
+        if (!canReceiveKeys(displayId)) return null
+        // A keyboard kept up for this window means the user is typing in it right now, so the
+        // press belongs to it even when no touch refreshed its last-use time.
+        if (ImeVisibilityBridge.keepsKeyboardFor(displayId)) return displayId
+        val usedAt = lastUseAt[displayId] ?: return null
+        return displayId.takeIf { SystemClock.uptimeMillis() - usedAt < BACK_PRESS_USE_MS }
+    }
+
+    /** False while the window is minimised or collapsed: it has no app on screen to act on. */
+    fun canReceiveKeys(displayId: Int): Boolean =
+        hostsWindow(displayId) && displayId in interactiveDisplays
+
+    /** Sends a navigation key press to the app running on [displayId]. */
+    fun forwardKeyToDisplay(displayId: Int, keyCode: Int) {
+        if (!hostsWindow(displayId)) return
+        val now = SystemClock.uptimeMillis()
+        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val event = KeyEvent(now, now, action, keyCode, 0).apply {
+                source = InputDevice.SOURCE_KEYBOARD
+                invokeMethod("setDisplayId", args(displayId), argTypes(Integer.TYPE))
+            }
+            runCatching { Instances.inputManager.injectInputEvent(event, 0) }
+                .onFailure { log(TAG, "cannot send key $keyCode to display $displayId", it) }
+        }
+    }
+
+    /** The navigation bar's home button: asks the window to step aside to its app icon. */
+    fun notifyHomePressed(displayId: Int) {
+        clearActiveWindow()
+        forEachWindowClient { it.onHomePressed(displayId) }
+    }
+
+    /** Tells the window on [displayId] that the tablet's own keyboard is up, or gone. */
+    fun notifyTabletKeyboardChanged(displayId: Int, shown: Boolean, keyboardTop: Int) {
+        forEachWindowClient { it.onTabletKeyboardChanged(displayId, shown, keyboardTop) }
+    }
+
+    /** Opens the module's app switcher overlay, used by the navigation bar's recents button. */
+    fun openAppList() {
+        runCatching {
+            val componentName =
+                ComponentName("com.mja.reyamf", "com.mja.reyamf.manager.applist.AppListWindow")
+            (HookPlatform.currentApplication() ?: systemContext)
+                .startService(Intent().setComponent(componentName))
+        }.onFailure { log(TAG, "cannot open the app list window", it) }
     }
 
     fun ensureWindowService() {
@@ -800,6 +906,37 @@ object YAMFManager : IYAMFManager.Stub() {
         runMain {
             moveToTop(displayId)
         }
+    }
+
+    override fun setWindowInteractive(displayId: Int, interactive: Boolean) {
+        if (interactive) {
+            interactiveDisplays.add(displayId)
+            onWindowUsed(displayId)
+        } else {
+            interactiveDisplays.remove(displayId)
+        }
+    }
+
+    /**
+     * The user touched the window, so the navigation bar's buttons belong to it again.
+     *
+     * Typing or dragging never reaches the manager otherwise, and after [BACK_PRESS_USE_MS] the
+     * taskbar's back press would then navigate the app behind the window instead of this one.
+     */
+    override fun notifyWindowUsed(displayId: Int) {
+        onWindowUsed(displayId)
+    }
+
+    /**
+     * A touch landed on the app inside the window.
+     *
+     * The window manager takes the keyboard away when a tap leaves an editable field, but the app
+     * is on a fallback-display window and that never happens there: the tap has to be reported so
+     * the keyboard drawn on the tablet can be closed (see [ImeVisibilityBridge.onWindowTapped]).
+     */
+    override fun notifyWindowTapped(displayId: Int) {
+        onWindowUsed(displayId)
+        ImeVisibilityBridge.onWindowTapped(displayId)
     }
 
     private val OpenInYAMFBroadcastReceiver: BroadcastReceiver.(Context, Intent) -> Unit =

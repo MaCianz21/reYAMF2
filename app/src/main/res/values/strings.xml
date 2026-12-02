@@ -58,11 +58,12 @@
     <string name="sidebar_transparency">Sidebar Transparency</string>
     <string name="_80">80</string>
     <string name="window_rounded_corner">Window Rounded Corner</string>
+    <string name="window_border_width">Window Border Width</string>
+    <string name="window_controls">Window controls</string>
     <string name="_20">20</string>
     <string name="sidebar_position">Sidebar Position</string>
     <string name="app_added_to_sidebar">App added to sidebar</string>
     <string name="super_description">Super</string>
-    <string name="animation_speed">Animation Speed</string>
     <string name="default_speed">Default</string>
     <string name="disabled">Disabled</string>
     <string name="_300">300</string>

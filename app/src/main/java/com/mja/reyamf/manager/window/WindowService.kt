@@ -84,6 +84,18 @@ class WindowService : LifecycleService() {
                 activeWindows.values.forEach { it.resetWindow() }
             }
         }
+
+        override fun onTabletKeyboardChanged(displayId: Int, shown: Boolean, keyboardTop: Int) {
+            lifecycleScope.launch(Dispatchers.Main) {
+                activeWindows[displayId]?.onTabletKeyboardChanged(shown, keyboardTop)
+            }
+        }
+
+        override fun onHomePressed(displayId: Int) {
+            lifecycleScope.launch(Dispatchers.Main) {
+                activeWindows[displayId]?.navHome()
+            }
+        }
     }
 
     override fun onCreate() {

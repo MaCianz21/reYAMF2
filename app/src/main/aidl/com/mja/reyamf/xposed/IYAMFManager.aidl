@@ -56,4 +56,10 @@ interface IYAMFManager {
     void destroyWindow(int displayId);
 
     void windowMovedToTop(int displayId);
+
+    void setWindowInteractive(int displayId, boolean interactive);
+
+    void notifyWindowUsed(int displayId);
+
+    void notifyWindowTapped(int displayId);
 }

@@ -58,11 +58,12 @@
     <string name="sidebar_transparency">侧边栏透明度</string>
     <string name="_80">80</string>
     <string name="window_rounded_corner">窗口圆角大小</string>
+    <string name="window_border_width">窗口边框宽度</string>
+    <string name="window_controls">窗口控制</string>
     <string name="_20">20</string>
     <string name="sidebar_position">右置侧边栏</string>
     <string name="app_added_to_sidebar">App added to sidebar</string>
     <string name="super_description">Super</string>
-    <string name="animation_speed">Animation Speed</string>
     <string name="default_speed">Default</string>
     <string name="_300">300</string>
     <string name="minimize">Minimize</string>

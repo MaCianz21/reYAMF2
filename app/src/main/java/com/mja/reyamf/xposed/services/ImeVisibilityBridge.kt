@@ -102,6 +102,8 @@ object ImeVisibilityBridge {
     @Volatile
     private var requestedTypesField: java.lang.reflect.Field? = null
     @Volatile
+    private var hostTokenField: java.lang.reflect.Field? = null
+    @Volatile
     private var lastToken: IBinder? = null
     @Volatile
     private var lastTokenDisplayId = -1
@@ -228,15 +230,45 @@ object ImeVisibilityBridge {
     /**
      * True when the kept window still holds an editable view's focus.
      *
-     * The window manager drops a display's IME input target as soon as no editable view there has
-     * the focus, which is what a submit or a tap outside the field leaves behind. A framework that
-     * does not expose the target cannot tell, so it answers true.
+     * The input method service remembers the window whose editor it serves, and that is the only
+     * record that actually follows the field: a display keeps its IME input target for as long as
+     * the focused window can take text, so a target that is still there does not mean the user is
+     * still typing in it (a submit or a tap outside the field leaves it behind). The served
+     * window's display is compared with the kept one, which is what a submit or a tap outside the
+     * field changes.
+     *
+     * The display's IME input target is the fallback for a framework that does not expose the
+     * served window, and an unreadable answer stays true so a keep is never dropped on a guess.
      */
-    private fun keptDisplayHasImeFocus(): Boolean = runCatching {
-        val display = displayContent(keptDisplayId) ?: return@runCatching true
-        val field = display.javaClass.findFieldOrNull("mImeInputTarget") ?: return@runCatching true
-        field.get(display) != null
-    }.getOrDefault(true)
+    private fun keptDisplayHasImeFocus(): Boolean {
+        val servedDisplay = servedEditorDisplay()
+        if (servedDisplay != null) return servedDisplay == keptDisplayId
+        return runCatching {
+            val display = displayContent(keptDisplayId) ?: return@runCatching true
+            val field = display.javaClass.findFieldOrNull("mImeInputTarget")
+                ?: return@runCatching true
+            field.get(display) != null
+        }.getOrDefault(true)
+    }
+
+    /**
+     * Display of the window whose editor the input method service serves, or null when it cannot
+     * be read.
+     *
+     * The service holds the host window's token for as long as an editor of that window is being
+     * served: it is cleared when the app finishes its input, which is exactly what losing the
+     * field (a submit, a tap outside it) does.
+     */
+    private fun servedEditorDisplay(): Int? {
+        val service = immService ?: return null
+        val token = runCatching {
+            val field = hostTokenField ?: service.javaClass
+                .findFieldOrNull("mCurHostInputToken")
+                ?.also { hostTokenField = it }
+            field?.get(service) as? IBinder
+        }.getOrNull() ?: return null
+        return displayOf(token)
+    }
 
     /** The window manager's record of [displayId], or null when it cannot be read. */
     private fun displayContent(displayId: Int): Any? = runCatching {
@@ -278,8 +310,9 @@ object ImeVisibilityBridge {
 
     /** Tells the window on [displayId] that the tablet's keyboard is up, or that it is gone. */
     private fun tellWindow(displayId: Int, shown: Boolean) {
-        val window = YAMFManager.windowOf(displayId) ?: return
-        runOnMainThread { runCatching { window.onTabletKeyboardChanged(shown) } }
+        if (!YAMFManager.hostsWindow(displayId)) return
+        val top = if (shown) tabletKeyboardTop() else 0
+        YAMFManager.notifyTabletKeyboardChanged(displayId, shown, top)
     }
 
     /** True when the input method service reports the keyboard as drawn. */
@@ -468,6 +501,10 @@ object ImeVisibilityBridge {
         return false
     }
 
+    /** True while the tablet keyboard is up for the window on [displayId]. */
+    fun keepsKeyboardFor(displayId: Int): Boolean =
+        keptDisplayId == displayId && tabletKeyboardUp()
+
     /**
      * True while the tablet's keyboard is up for a window.
      *
@@ -488,11 +525,13 @@ object ImeVisibilityBridge {
      * fallback display never does, so the keyboard drawn on the tablet has to be closed here.
      */
     fun onWindowTapped(displayId: Int) {
-        if (!tabletKeyboardUp() || keptDisplayId != displayId) return
+        if (!tabletKeyboardUp()) return
+        // A keep that already named another window is that window's business.
+        if (keptDisplayId > 0 && keptDisplayId != displayId) return
         val generation = showGeneration
         mainHandler.postDelayed({
             // A request for the keyboard after the tap means it was a field after all.
-            if (generation == showGeneration && keptDisplayId == displayId && tabletKeyboardUp()) {
+            if (generation == showGeneration && tabletKeyboardUp()) {
                 trace { "a tap inside the window left the field, hiding the tablet keyboard" }
                 releaseKeyboard()
             }
@@ -629,7 +668,7 @@ object ImeVisibilityBridge {
     /** Display of the window the user is working on, or null when no window is open. */
     private fun activeDisplay(): Int? =
         YAMFManager.currentDisplayId.takeIf { YAMFManager.hostsWindow(it) }
-            ?: YAMFManager.activeWindow()?.displayId
+            ?: YAMFManager.activeWindowDisplay()
 
     /**
      * Display that owns the window [token] belongs to.
