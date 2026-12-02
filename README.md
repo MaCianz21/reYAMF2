@@ -40,17 +40,31 @@ Both have the same features. If your hook manager is not Vector, take the legacy
 
 ### Window chrome
 
-- The three-dot control is a **notch cut into the top edge of the window**, in the style of a
-  camera cut-out: a small white shape curves down into the content and holds the dots. There is
-  no floating pill anymore.
-- The four actions (minimize, fullscreen, collapse, close) live in their own **overlay bubble
-  that floats above the window**, outside the window's bounds, so it stays reachable over the
-  window and over whatever is underneath.
-- Tap the notch to show or hide the bubble, drag the notch to move the window, double tap it to
-  close the window.
-- The window **resizes from the left, right and bottom edges and from both bottom corners**.
-  The edge you did not grab stays where it is, and the hosted display changes resolution while
-  you drag, so apps reflow instead of being scaled.
+- The window is a **Compose surface whose top edge is a solid black band with a notch cut into
+  it**, in the style of a camera cut-out: the band hosts the three-dot handle and reads as part of
+  the frame. Tap anywhere on the band to open the controls, drag it to move the window, double-tap
+  it to close the window.
+- The four actions (minimize, fullscreen, collapse, close) open in a **floating One UI-style
+  pill** over the window's top edge, centred on the notch. It floats over the app without dimming
+  or blurring the window; a tap anywhere else closes it.
+- **The outline is the resize grip.** Dragging the right border changes the width, the bottom
+  border changes the height, and the 30 dp grip at the bottom-right corner changes both at once.
+  A thicker border is therefore a bigger, easier target: *Settings → Details → window border
+  width*, default 6 dp. At 0 the outline disappears and only the corner grip resizes.
+- The hosted display changes resolution while you drag, so apps reflow instead of being scaled.
+
+### Keyboard
+
+- The tablet's own, full-size keyboard stays up for an app running in a floating window, and the
+  window stands clear of it. Back closes the keyboard before the app sees it, a tap outside the
+  field closes it, and so do the keyboard's Go / Search / Send / Done keys, including in apps that
+  navigate away on a submit without ever asking the system to hide it. A field that keeps the
+  focus (a chat box that is cleared and kept ready) keeps the keyboard.
+- The window **glides** out of the keyboard's way over 180 ms instead of jumping, a new keyboard
+  event takes over from wherever the window is, and a drag made while the keyboard is up survives
+  its close. *Settings → Details → Animate Window on Keyboard* turns the glide off.
+- The window's top edge is clamped below the status bar on keyboard moves as well as drags and
+  flings, so the notch can always be reached to pull the window back down.
 
 ### Performance
 
@@ -61,6 +75,8 @@ Both have the same features. If your hook manager is not Vector, take the legacy
   idle window sits at **about 2%**.
 - Per-window memory was measured at **~12 MB RSS** in `system_server`, dominated by the virtual
   display's graphics buffers rather than by the window's own views.
+- The release APKs are minified and resource-shrunk, keep only the English and Chinese locales and
+  drop the bundled library licence texts: **29.7 MB → 3.6 MB**.
 
 ### Under the hood
 
@@ -76,7 +92,8 @@ Both have the same features. If your hook manager is not Vector, take the legacy
 ```
 
 APKs are written to `app/build/outputs/apk/<flavor>/<buildType>/`. Release builds are unsigned,
-so sign them with your own key before installing. Useful tasks:
+so sign them with your own key before installing. `./scripts/build-dist.sh` builds, aligns and
+signs both flavours with the release key into `app/build/dist`. Useful tasks:
 
 ```bash
 ./gradlew :app:testVectorDebugUnitTest   # unit tests
@@ -101,6 +118,20 @@ so sign them with your own key before installing. Useful tasks:
 - Navigation buttons acts on the background application even when the foreground window is focused
 
 ## Changelog
+
+### 1.1.9
+
+- The window and the manager were rebuilt on the upstream Compose tree: the notch and the solid
+  black top band are one drag/tap handle, the window actions open in a floating One UI-style pill
+  without dimming the window, and the nav bar keys follow the window in use.
+- The tablet keyboard is kept for the window and closed by back, by a tap outside the field and by
+  the Go / Search / Send / Done keys, including in apps that navigate away on a submit.
+- The window glides out of the keyboard's way (180 ms, can be turned off) instead of jumping, a
+  drag made while the keyboard is up survives its close, and the top edge is clamped below the
+  status bar.
+- The outline is the resize grip: the right border changes the width, the bottom border the
+  height, a thicker border is a bigger target, and the default is 6 dp.
+- The release APK went from 29.7 MB to 3.6 MB: minified, resource-shrunk, English and Chinese only.
 
 ### 1.1.6
 
