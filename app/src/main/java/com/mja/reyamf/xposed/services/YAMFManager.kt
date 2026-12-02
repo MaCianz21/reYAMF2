@@ -168,7 +168,7 @@ object YAMFManager : IYAMFManager.Stub() {
             gson.fromJson(configFile.readText(), Config::class.java)
         }.getOrNull() ?: Config()
         // Configs written before the border setting existed come back without it.
-        if (config.windowBorderWidth !in 0..40) config.windowBorderWidth = 7
+        if (config.windowBorderWidth !in 0..40) config.windowBorderWidth = 6
         log(TAG, "config: $config")
         ensureSharedTaskStackListener()
     }

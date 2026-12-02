@@ -34,8 +34,13 @@ data class Config(
     var enableSidebar: Boolean = true,
     var sidebarTransparency: Int = 80,
     var windowRoundedCorner: Int = 20,
-    /** Thickness of the window's outline, in dp; 0 draws no outline. */
-    var windowBorderWidth: Int = 7,
+    /**
+     * Thickness of the window's outline, in dp; 0 draws no outline. The outline is also the
+     * window's resize grip, so this is how far in from the edge a drag starts a resize.
+     */
+    var windowBorderWidth: Int = 6,
+    /** When true, the window glides out of the keyboard's way instead of jumping. */
+    var animateImeWindowMove: Boolean = true,
     var sidebarPosition: Boolean = false,
     /**
      * When true, intents targeting an app that is already open in a reYAMF freeform window

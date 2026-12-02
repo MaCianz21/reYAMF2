@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.Display
 import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
 import com.mja.reyamf.BuildConfig
 import com.mja.reyamf.common.reflect.findFieldOrNull
 import com.mja.reyamf.common.reflect.findMethodOrNull
@@ -50,6 +51,17 @@ object ImeVisibilityBridge {
 
     /** Time a tap inside a window gets to ask for the keyboard before the tap closes it. */
     private const val TAP_HIDE_DELAY_MS = 250L
+
+    /** Time a submit gets to move the focus off the field before the keyboard is closed. */
+    private const val SUBMIT_HIDE_DELAY_MS = 250L
+
+    /** The editor actions that finish the edit, as opposed to moving to another field. */
+    private val SUBMIT_ACTIONS = setOf(
+        EditorInfo.IME_ACTION_GO,
+        EditorInfo.IME_ACTION_SEARCH,
+        EditorInfo.IME_ACTION_SEND,
+        EditorInfo.IME_ACTION_DONE,
+    )
 
     /** Entry points that ask for the keyboard, shared by both hook flavours. */
     val SHOW_METHODS: Set<String> = setOf(
@@ -536,6 +548,32 @@ object ImeVisibilityBridge {
                 releaseKeyboard()
             }
         }, TAP_HIDE_DELAY_MS)
+    }
+
+    /**
+     * The keyboard's own submit key was pressed: Go, Search, Send or Done.
+     *
+     * Apps do not always close the keyboard after a submit. One that navigates away on it leaves
+     * the focus behind without ever asking for a hide, while the keyboard the fallback display drew
+     * stays up over the window, because only the app's own hide call is repeated for the tablet.
+     * The submit itself is seen here, so the field is given a moment to be left and the keyboard is
+     * closed when it is. A field that keeps the focus (a chat box that is cleared and kept ready)
+     * is still being typed in, so its submit leaves the keyboard alone.
+     */
+    fun onEditorAction(actionId: Int) {
+        val action = actionId and EditorInfo.IME_MASK_ACTION
+        if (action !in SUBMIT_ACTIONS) return
+        if (!keepsTabletKeyboard) return
+        trace { "the app submitted (action=$action)" }
+        mainHandler.postDelayed({
+            if (!keepsTabletKeyboard || !tabletKeyboardUp()) return@postDelayed
+            if (keptDisplayHasImeFocus()) {
+                trace { "the submit kept the field, leaving the keyboard up" }
+                return@postDelayed
+            }
+            trace { "the submit left the field, hiding the tablet keyboard" }
+            releaseKeyboard()
+        }, SUBMIT_HIDE_DELAY_MS)
     }
 
     /**

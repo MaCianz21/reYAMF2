@@ -1,5 +1,8 @@
 package com.mja.reyamf.manager.window
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -27,7 +30,9 @@ import android.view.TextureView
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,6 +77,9 @@ class AppWindow(
     companion object {
         const val TAG = "reYAMF_AppWindow"
         const val ACTION_RESET_ALL_WINDOW = "com.mja.reyamf.ui.window.action.ACTION_RESET_ALL_WINDOW"
+
+        /** How long the window takes to step out of, and back into, the keyboard's way. */
+        private const val IME_MOVE_DURATION_MS = 180L
     }
 
     private val themedContext = ContextThemeWrapper(context, R.style.Theme_Reyamf)
@@ -444,41 +452,99 @@ class AppWindow(
         }
     }
 
-    private var yBeforeKeyboard = Int.MIN_VALUE
+    /** Animation of the last keyboard-driven move, cancelled when a new one starts. */
+    private var imeMoveAnimation: ValueAnimator? = null
+    /** How far the window is currently lifted for the keyboard, given back when it goes away. */
+    private var imeLiftPx = 0
 
     /**
      * Keeps the window out of the kept tablet keyboard's way.
      *
      * The keyboard is drawn on the tablet's display while the app runs on the window's, so its
      * insets never reach this window. The system_server side reports where its top is, and the
-     * window is moved up just enough to stay above it; the original position is restored when it
-     * goes away.
+     * window is moved up just enough to stay above it; the lift is given back when it goes away.
+     *
+     * The move is animated (unless the user turned that off) and clamped to the status bar, so the
+     * window can never end up with its notch hidden behind it and become impossible to grab.
      */
     fun onTabletKeyboardChanged(shown: Boolean, keyboardTop: Int) {
         if (isDestroyed || !::composeView.isInitialized) return
         composeView.post {
             if (isDestroyed) return@post
             if (!shown || keyboardTop <= 0 || isMini || isCollapsed) {
-                if (yBeforeKeyboard != Int.MIN_VALUE) {
-                    params.y = yBeforeKeyboard
-                    yBeforeKeyboard = Int.MIN_VALUE
-                    runCatching { windowManager.updateViewLayout(composeView, params) }
+                if (imeLiftPx != 0) {
+                    val restore = (params.y + imeLiftPx).coerceAtLeast(minWindowY())
+                    imeLiftPx = 0
+                    moveWindowY(restore)
                 }
                 return@post
             }
-            if (yBeforeKeyboard == Int.MIN_VALUE) yBeforeKeyboard = params.y
             val screenHeight = context.resources.displayMetrics.heightPixels
             val bottom = if (orientation == 0) {
                 screenHeight / 2 + composeView.height / 2 + params.y
             } else {
                 params.y + composeView.height
             }
-            val overlap = bottom - keyboardTop
-            if (overlap > 0) {
-                params.y -= overlap
-                runCatching { windowManager.updateViewLayout(composeView, params) }
-            }
+            val overlap = bottom + 2.dpToPx().toInt() - keyboardTop
+            if (overlap <= 0) return@post
+            val target = (params.y - overlap).coerceAtLeast(minWindowY())
+            imeLiftPx += params.y - target
+            moveWindowY(target)
         }
+    }
+
+    /** The window's top edge on screen for a given [params.y]. */
+    private fun windowTopFor(y: Int): Int =
+        if (orientation == 0) {
+            (context.resources.displayMetrics.heightPixels - composeView.height) / 2 + y
+        } else {
+            y
+        }
+
+    /** Height of the tablet's status bar in pixels. */
+    private fun statusBarHeightPx(): Int {
+        val inset = runCatching {
+            windowManager.currentWindowMetrics.windowInsets
+                .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
+        }.getOrDefault(0)
+        if (inset > 0) return inset
+        val id = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id != 0) runCatching { context.resources.getDimensionPixelSize(id) }.getOrDefault(0) else 0
+    }
+
+    /**
+     * The smallest [params.y] that keeps the window's top edge, and with it the notch, below the
+     * status bar.
+     */
+    private fun minWindowY(): Int =
+        statusBarHeightPx() + 2.dpToPx().toInt() - windowTopFor(0)
+
+    /** Moves the window's y, animated unless the user turned the animation off. */
+    private fun moveWindowY(targetY: Int) {
+        imeMoveAnimation?.cancel()
+        imeMoveAnimation = null
+        val startY = params.y
+        if (targetY == startY) return
+        if (!config.animateImeWindowMove) {
+            applyWindowY(targetY)
+            return
+        }
+        imeMoveAnimation = ValueAnimator.ofInt(startY, targetY).apply {
+            duration = IME_MOVE_DURATION_MS
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener { applyWindowY(animatedValue as Int) }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (imeMoveAnimation === animation) imeMoveAnimation = null
+                }
+            })
+            start()
+        }
+    }
+
+    private fun applyWindowY(y: Int) {
+        params.y = y
+        runCatching { windowManager.updateViewLayout(composeView, params) }
     }
 
     fun onDestroy() {
@@ -492,6 +558,8 @@ class AppWindow(
         superClickJob = null
         xAnimation?.cancel()
         yAnimation?.cancel()
+        imeMoveAnimation?.cancel()
+        imeMoveAnimation = null
         velocityTracker?.recycle()
         velocityTracker = null
         injectionJob?.cancel()
@@ -783,7 +851,9 @@ class AppWindow(
                 }
                 if (isDraggingBar) {
                     params.x = (dragStartX + dx).toInt()
-                    params.y = (dragStartY + dy).toInt()
+                    // The notch is the only handle, so the top edge is not allowed above the
+                    // status bar where it could no longer be grabbed.
+                    params.y = (dragStartY + dy).toInt().coerceAtLeast(minWindowY())
                     runCatching { windowManager.updateViewLayout(composeView, params) }
                 }
                 velocityTracker?.addScreenEvent(event)
@@ -854,7 +924,7 @@ class AppWindow(
                     params.y.toFloat()
                 })
                     .setStartVelocity(velocityY)
-                    .setMinValue(0F)
+                    .setMinValue(minWindowY().toFloat())
                     .setMaxValue((displayHeight - composeView.height).coerceAtLeast(0f))
                 yAnimation?.start()
             }

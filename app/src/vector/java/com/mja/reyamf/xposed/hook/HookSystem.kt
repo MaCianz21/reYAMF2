@@ -338,6 +338,28 @@ object HookSystem {
             }
             Log.i(TAG, "hooked ImeInsetsSourceProvider.invokeOnImeRequestedChangedListener")
         }.onFailure { Log.e(TAG, "cannot hook ImeInsetsSourceProvider", it) }
+
+        // The keyboard's submit keys (Go, Search, Send, Done) reach the app through this wrapper,
+        // which is where system_server sees the editor action itself: the app's own hide call is
+        // hooked above, but an app that navigates away on a submit never makes one.
+        runCatching {
+            val wrapper =
+                loadClass("com.android.internal.inputmethod.IInputConnectionWrapper", classLoader)
+            wrapper.declaredMethods
+                .filter { it.name.startsWith("performEditorAction") }
+                .forEach { method ->
+                    deoptimize(module, method)
+                    method.createHook {
+                        before { param ->
+                            runCatching {
+                                (param.args.firstOrNull() as? Int)
+                                    ?.let { ImeVisibilityBridge.onEditorAction(it) }
+                            }.onFailure { Log.e(TAG, "cannot track the editor action", it) }
+                        }
+                    }
+                }
+            Log.i(TAG, "hooked IInputConnectionWrapper.performEditorAction")
+        }.onFailure { Log.e(TAG, "cannot hook IInputConnectionWrapper", it) }
     }
 
     /** libxposed's before-hook, behind the flavour-neutral seam. */

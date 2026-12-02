@@ -20,7 +20,7 @@ val isDirty: Boolean = providers.exec {
 
 android {
     val buildTime = System.currentTimeMillis()
-    val baseVersionName = "1.1.9-beta5"
+    val baseVersionName = "1.1.9"
     namespace = "com.mja.reyamf"
     compileSdk = 37
 
@@ -28,7 +28,7 @@ android {
         applicationId = "com.mja.reyamf"
         minSdk = 33
         targetSdk = 36
-        versionCode = 75
+        versionCode = 80
         versionName = baseVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -53,6 +53,13 @@ android {
             "META-INF/*.RSA",
             "META-INF/*.DSA",
             "META-INF/versions/**",
+            // Licence texts bundled by the AndroidX/Glide artifacts; they are not read at runtime.
+            "META-INF/**/LICENSE",
+            "META-INF/**/LICENSE.txt",
+            "META-INF/**/LICENSE.md",
+            "META-INF/**/NOTICE",
+            "META-INF/**/NOTICE.txt",
+            "META-INF/**/NOTICE.md",
             "kotlin/**"
         )
     }
@@ -71,13 +78,18 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
+    }
+    androidResources {
+        // The app only carries English and Chinese strings; without this every library locale
+        // (Material, AppCompat, Compose) is packed into resources.arsc.
+        localeFilters += listOf("en", "zh")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

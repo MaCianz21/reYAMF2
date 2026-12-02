@@ -146,6 +146,16 @@ fun SettingScreen(
                     )
                 }
 
+                // Window movement when the keyboard opens or closes
+                SettingSwitchRow(
+                    title = stringResource(R.string.animate_ime_window_move),
+                    checked = config.animateImeWindowMove,
+                    onCheckedChange = {
+                        config.animateImeWindowMove = it
+                        onConfigChange(config)
+                    }
+                )
+
                 // Colored Controller
                 SettingSwitchRow(
                     title = stringResource(R.string.colored_controller),

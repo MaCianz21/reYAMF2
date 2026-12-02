@@ -59,6 +59,7 @@
     <string name="_80">80</string>
     <string name="window_rounded_corner">窗口圆角大小</string>
     <string name="window_border_width">窗口边框宽度</string>
+    <string name="animate_ime_window_move">键盘弹出时窗口动画</string>
     <string name="window_controls">窗口控制</string>
     <string name="_20">20</string>
     <string name="sidebar_position">右置侧边栏</string>

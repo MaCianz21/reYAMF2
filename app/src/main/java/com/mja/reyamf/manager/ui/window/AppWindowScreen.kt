@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -136,6 +137,45 @@ fun AppWindowScreen(
         label = "windowHeight"
     )
 
+    // The frame is the resize grip: a touch that starts on the right or bottom border resizes the
+    // window, so a thicker border is a bigger (and easier) resize surface. The 30 dp corner handle
+    // below stays on top of it for the exact corner.
+    val borderPx = with(LocalDensity.current) { borderWidthDp.toPx() }
+    val borderResize = if (isMini || borderPx <= 0f) {
+        Modifier
+    } else {
+        Modifier.pointerInput(borderPx) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val onRight = down.position.x >= size.width - borderPx
+                val onBottom = down.position.y >= size.height - borderPx
+                if (!onRight && !onBottom) return@awaitEachGesture
+                down.consume()
+                isResizing = true
+                onResizeStart()
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val drag = event.changes.firstOrNull() ?: break
+                        if (!drag.pressed) {
+                            drag.consume()
+                            break
+                        }
+                        val delta = drag.position - drag.previousPosition
+                        drag.consume()
+                        onResizeDelta(
+                            if (onRight) delta.x else 0f,
+                            if (onBottom) delta.y else 0f
+                        )
+                    }
+                } finally {
+                    isResizing = false
+                    onResizeEnd()
+                }
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .wrapContentSize()
@@ -189,9 +229,10 @@ fun AppWindowScreen(
                 Box(contentAlignment = Alignment.BottomEnd) {
                     Box(
                         modifier = Modifier
+                            .then(borderResize)
                             .border(
                                 width = borderWidthDp,
-                                color = colorResource(R.color.transparentOutline),
+                                color = MaterialTheme.colorScheme.outline,
                                 shape = RoundedCornerShape(cornerRadiusDp + borderWidthDp)
                             )
                             .padding(borderWidthDp)
@@ -224,8 +265,14 @@ fun AppWindowScreen(
                                     NotchHandle(onSuperTouch)
                                 }
                             }
+                            // The band above already carries the rounded top edge, so only the
+                            // bottom corners of the window are rounded here: a rounded top would
+                            // leave the app's own corners poking out of the straight frame.
                             Card(
-                                shape = RoundedCornerShape(cornerRadiusDp),
+                                shape = RoundedCornerShape(
+                                    bottomStart = cornerRadiusDp,
+                                    bottomEnd = cornerRadiusDp
+                                ),
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.surface
                                 ),
@@ -236,8 +283,24 @@ fun AppWindowScreen(
                                     widthDp = currentWidth,
                                     heightDp = currentHeight,
                                     isMini = isMini,
-                                    isSuperShown = isSuperShown,
-                                    cornerRadiusDp = cornerRadiusDp,
+                                    cornerRadiusDp = cornerRadiusDp
+                                )
+                            }
+                        }
+                    }
+
+                    // The action bubble floats over the whole window, with its pill on the notch
+                    // where the three-dot handle sits. It is part of the window's own Compose
+                    // tree, so raising the window can never leave it behind the window the way a
+                    // separate overlay could.
+                    if (!isMini) {
+                        Box(modifier = Modifier.matchParentSize().zIndex(2f)) {
+                            AnimatedVisibility(
+                                visible = isSuperShown,
+                                enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.9f),
+                                exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.9f)
+                            ) {
+                                SuperMenuOverlay(
                                     onCloseSuper = onCloseSuper,
                                     onMinimize = onMinimize,
                                     onFullscreen = onFullscreen,
@@ -323,18 +386,13 @@ private fun DisplayContainer(
     widthDp: Dp,
     heightDp: Dp,
     isMini: Boolean,
-    isSuperShown: Boolean,
-    cornerRadiusDp: Dp,
-    onCloseSuper: () -> Unit,
-    onMinimize: () -> Unit,
-    onFullscreen: () -> Unit,
-    onCollapse: () -> Unit,
-    onClose: () -> Unit
+    cornerRadiusDp: Dp
 ) {
     Box(
         modifier = Modifier
             .size(widthDp, heightDp)
-            .clip(RoundedCornerShape(topStart = cornerRadiusDp, topEnd = cornerRadiusDp))
+            // Square top, rounded bottom, matching the card it sits in.
+            .clip(RoundedCornerShape(bottomStart = cornerRadiusDp, bottomEnd = cornerRadiusDp))
     ) {
         AndroidView(
             factory = {
@@ -343,24 +401,6 @@ private fun DisplayContainer(
             },
             modifier = Modifier.fillMaxSize()
         )
-
-        // Action bubble. It is part of the window's own Compose tree, so raising the window can
-        // never leave it behind the window the way a separate overlay could.
-        Box(modifier = Modifier.zIndex(1f)) {
-            AnimatedVisibility(
-                visible = isSuperShown,
-                enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.9f),
-                exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.9f)
-            ) {
-                SuperMenuOverlay(
-                    onCloseSuper = onCloseSuper,
-                    onMinimize = onMinimize,
-                    onFullscreen = onFullscreen,
-                    onCollapse = onCollapse,
-                    onClose = onClose
-                )
-            }
-        }
     }
 }
 
@@ -379,11 +419,12 @@ private fun SuperMenuOverlay(
             .fillMaxSize()
             .pointerInput(Unit) { detectTapGestures { onCloseSuper() } }
     ) {
-        // The floating pill: the four controls in a rounded bar just under the window's top edge.
+        // The floating pill: the four controls in a rounded bar over the window's top edge,
+        // centred on the notch so it opens where the three-dot handle is.
         Surface(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 22.dp)
+                .padding(top = 2.dp)
                 .zIndex(1f),
             shape = RoundedCornerShape(26.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,

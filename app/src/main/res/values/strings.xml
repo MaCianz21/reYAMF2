@@ -59,6 +59,7 @@
     <string name="_80">80</string>
     <string name="window_rounded_corner">Window Rounded Corner</string>
     <string name="window_border_width">Window Border Width</string>
+    <string name="animate_ime_window_move">Animate Window on Keyboard</string>
     <string name="window_controls">Window controls</string>
     <string name="_20">20</string>
     <string name="sidebar_position">Sidebar Position</string>
