@@ -509,7 +509,21 @@ class AppWindow(
             Instances.windowManager.removeView(binding.root)
             Instances.windowManager.addView(binding.root, binding.root.layoutParams)
         }.onFailure { Log.d(TAG, "cannot raise the window", it) }
+        // The pill lives in its own overlay window, and overlay windows stack in the order they
+        // were added. Re-adding the chrome put it above the pill, leaving the pill behind the
+        // window until it was recreated; raise it again after the chrome.
+        raiseBubble()
         YAMFManager.moveToTop(displayId)
+    }
+
+    /** Moves the action pill above the chrome, where it is drawn. */
+    private fun raiseBubble() {
+        if (isDestroyed || !::bubble.isInitialized) return
+        // Removing an unattached view throws; the add below must still run in that case, so the
+        // two calls are guarded separately.
+        runCatching { Instances.windowManager.removeView(bubble.root) }
+        runCatching { Instances.windowManager.addView(bubble.root, bubbleParams) }
+            .onFailure { Log.d(TAG, "cannot raise the action bubble", it) }
     }
 
     private fun moveToTopIfNeed(event: MotionEvent) {

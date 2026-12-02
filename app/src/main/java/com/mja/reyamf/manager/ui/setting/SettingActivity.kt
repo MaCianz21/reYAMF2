@@ -84,21 +84,12 @@ class SettingActivity : AppCompatActivity() {
             sUseAppList.isChecked = preference.getBoolean("useAppList", true)
             sForceShowIME.isChecked = config.showForceShowIME
             sliderRounded.value = config.windowRoundedCorner.toFloat()
-            sliderAnimationSpeed.value = config.animationSpeed.coerceIn(
-                sliderAnimationSpeed.valueFrom,
-                sliderAnimationSpeed.valueTo
-            )
             sliderBorderWidth.value = config.windowBorderWidth.toFloat().coerceIn(
                 sliderBorderWidth.valueFrom,
                 sliderBorderWidth.valueTo
             )
             tvRoundedValue.text = "${config.windowRoundedCorner}"
             tvBorderWidthValue.text = "${config.windowBorderWidth}"
-            tvAnimationSpeedValue.text = if (config.animationSpeed == 5100f){
-                getString(R.string.default_speed)
-            } else{
-                "${config.animationSpeed.toFloat()}"
-            }
 
             btnSurface.text = when (config.surfaceView) {
                 0 -> {
@@ -186,20 +177,6 @@ class SettingActivity : AppCompatActivity() {
                 override fun onStopTrackingTouch(slider: Slider) {
                     tvBorderWidthValue.text = "${slider.value.toInt()}"
                     config.windowBorderWidth = slider.value.toInt()
-                    YAMFManagerProxy.updateConfig(gson.toJson(config))
-                }
-            })
-
-            sliderAnimationSpeed.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-                override fun onStartTrackingTouch(slider: Slider) {}
-
-                override fun onStopTrackingTouch(slider: Slider) {
-                    tvAnimationSpeedValue.text = if (slider.value == 5100f){
-                        getString(R.string.default_speed)
-                    } else{
-                        "${slider.value.toInt()}"
-                    }
-                    config.animationSpeed = slider.value
                     YAMFManagerProxy.updateConfig(gson.toJson(config))
                 }
             })

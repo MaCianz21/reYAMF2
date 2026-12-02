@@ -41,9 +41,8 @@ data class Config(
     var sidebarTransparency: Int = 80,
     var windowRoundedCorner: Int = 20,
     /** Thickness of the window's outline, in dp; 0 draws no outline. */
-    var windowBorderWidth: Int = 3,
-    var sidebarPosition: Boolean = false,
-    var animationSpeed: Float = 5100f
+    var windowBorderWidth: Int = 7,
+    var sidebarPosition: Boolean = false
 ) {
     data class HookLauncher(
         var hookRecents: Boolean = true,

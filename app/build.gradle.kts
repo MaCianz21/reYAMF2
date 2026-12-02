@@ -18,7 +18,7 @@ val isDirty: Boolean = providers.exec {
 
 android {
     val buildTime = System.currentTimeMillis()
-    val baseVersionName = "1.1.8-beta2"
+    val baseVersionName = "1.1.8"
     namespace = "com.mja.reyamf"
     compileSdk = 37
 
@@ -26,7 +26,7 @@ android {
         applicationId = "com.mja.reyamf"
         minSdk = 33
         targetSdk = 36
-        versionCode = 69
+        versionCode = 70
         versionName = baseVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

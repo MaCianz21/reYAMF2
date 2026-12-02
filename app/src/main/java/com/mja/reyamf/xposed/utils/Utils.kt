@@ -37,12 +37,9 @@ import com.mja.reyamf.common.reflect.args
 import com.mja.reyamf.common.reflect.invokeMethod
 import com.mja.reyamf.common.reflect.newInstance
 import com.mja.reyamf.common.HookPlatform
-import com.mja.reyamf.common.gson
 import com.mja.reyamf.common.model.StartCmd
 import com.mja.reyamf.common.onException
-import com.mja.reyamf.manager.services.YAMFManagerProxy
 import com.mja.reyamf.xposed.services.YAMFManager
-import com.mja.reyamf.common.model.Config as YAMFConfig
 
 fun log(tag: String, message: String) {
     HookPlatform.log(Log.INFO, tag, message)
@@ -169,28 +166,15 @@ fun vibratePhone(context: Context) {
     vibrator.vibrate(VibrationEffect.createOneShot(5, VibrationEffect.DEFAULT_AMPLITUDE))
 }
 
-/** Slider value that means "use the system animation length". */
-private const val ANIMATION_SPEED_DEFAULT = 5100f
-
-/** Length of a chrome animation when the speed slider is left alone. */
+/** Length of a chrome animation at the system's default speed. */
 private const val ANIMATION_DEFAULT_MS = 300L
 
 /**
- * Duration of one chrome animation.
+ * Duration of one chrome animation, scaled the way the system scales its own animations.
  *
- * The helpers below run in both processes. Inside system_server `YAMFManagerProxy` has no service
- * and answers with an empty config, so the module's own copy of the config is the one that holds
- * the user's setting there; the manager app still reads the live config over the proxy, because
- * its own copy of [YAMFManager.config] is only ever a default.
+ * The speed is no longer configurable, so the system's animator scale is the only input.
  */
 private fun animationDurationMs(context: Context): Long {
-    val speed = YAMFManager.config.animationSpeed
-        .takeIf { it < ANIMATION_SPEED_DEFAULT }
-        ?: runCatching { gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java) }
-            .getOrNull()?.animationSpeed
-            ?.takeIf { it < ANIMATION_SPEED_DEFAULT }
-        ?: ANIMATION_SPEED_DEFAULT
-    if (speed < ANIMATION_SPEED_DEFAULT) return speed.toLong()
     val scale = runCatching {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
     }.getOrDefault(1f) // the setting is absent on some devices
